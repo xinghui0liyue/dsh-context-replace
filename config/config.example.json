@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "baseDir": "",
+  "filenameWithSessionName": true,
+  "extendMatch": false,
+  "tokenMonitor": true,
+  "nudge": true,
+  "rulesFile": "",
+  "rulesApplyMode": "inject",
+  "processRule": "neutral"
+}

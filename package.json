@@ -1,0 +1,9 @@
+{
+  "name": "dsh-context-replace",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Context whole-block replacement for DeepSeek Harness (self-built)",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js"
+}
