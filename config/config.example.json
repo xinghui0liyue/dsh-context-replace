@@ -1,5 +1,6 @@
 {
-  "enabled": true,
+  "proxy": { "enabled": true, "port": 18900, "upstream": "https://api.deepseek.com/anthropic" },
+  "replace": { "enabled": true },
   "baseDir": "",
   "filenameWithSessionName": true,
   "extendMatch": false,
@@ -7,5 +8,13 @@
   "nudge": true,
   "rulesFile": "",
   "rulesApplyMode": "inject",
-  "processRule": "neutral"
+  "processRule": "neutral",
+  "globalSettingsFiles": ["$DSH_HOME/AGENTS.md"],
+  "nudgeGrowthThreshold": 50000,
+  "nudgeCooldownMin": 30,
+  "nudgeText": "",
+  "nudgeTextNoBase": "",
+  "sessionsRoot": "",
+  "stateDir": "",
+  "watchdog": { "enabled": true, "intervalMs": 3000, "failThreshold": 2 }
 }

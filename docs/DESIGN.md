@@ -1,8 +1,8 @@
 # dsh-context-replace 设计（v0.2，2026-12-18 第一轮意见已并）
 
 > 状态：按 2026-12-18 13:03 主人第一轮意见修订。标「待确认」的还没拍。
-> 依据：桌面《上下文替换插件功能开发》要求 + `bili插件研究.md` §六。
-> 不在本设计内的：改造现有 bili、改 DSH 源码。
+> 依据：桌面《上下文替换插件功能开发》要求（见 `docs/REQUIREMENTS.md`）。
+> 不在本设计内的：改 DSH 源码。
 
 ## 0. 总体结构与数据流
 
@@ -90,7 +90,7 @@ DSH 进程
 
 - `filenameWithSessionName=true`（默认）：`<会话名>_<sid>.md` + 同名 `.meta.json`；
 - false：`<sid>.md` + 同名 `.meta.json`。
-- **作用说明**：开启主要是帮用户更快找到目标的 base 文件位置（文件名里带会话名，不像纯 sid 那样难认）。选中后不建议再改。
+- **作用说明**：开启主要是帮用户更快找到目标的 base 文件位置（文件名里带会话名，不像纯 sid 那样难认）。选中后不建议再改。**经常改会话名或标题不稳定时**（改标题、标题被清空、标题服务异常、映射还没刷新那一下都可能短暂取不到会话名）可以改成 false；改之后 base 文件名只剩 sid，不能一眼看出哪个 base 对应哪个会话。
 
 ### meta 文件（JSON）
 
@@ -128,35 +128,30 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 原来： system + [全局设置, 内容1, 内容2, marker, 内容3]
       → system + [base(含当时全局设置), marker, 内容3]
 
-现在： system + [全局设置, 内容1, 内容2, marker, 内容3]
-      → system + [全局设置, base, marker, 内容3]
+现在（2026-12-18 晚主人定）：全局设置不从请求里匹配，每轮直接从全局设置文件读取
+      system + [全局设置块, 内容1, 内容2, marker, 内容3]
+      → system + [全局设置文件内容, base, marker, 内容3]
 ```
 
-替换区间 = 全局设置之后 → marker 之前；全局设置消息原样留在前面、不进 base。
+替换区间 = messages 开头 → marker 之前；这一段全部交给 base 整理。全局设置文件内容不进 base，放在 base 前面（同一条 `role:"user"` 消息的两个 text 块：全局设置块 + base 块）。
 
-### 全局设置怎么识别（2026-12-18 方案，待主人看）
+### 全局设置（2026-12-18 晚定：直接读文件，不匹配）
 
-线上查到的真实形态（会话日志里 11-20 20:01:43 那条 `source.kind=agent-instructions` 的 user 消息，4531 字）：
-
-> `<system-reminder> The following workspace instructions may be relevant to your work. ... Instructions from: ...\AGENTS.md ... # 用户全局偏好 ...`
-
-- **只根据上下文能判断**：messages 开头连续的 user 消息里，文本同时含 `Instructions from:` 和 `AGENTS.md`（或含 `The following workspace instructions`）的那条 → 全局设置消息，整条保留。特征做成可配置列表 `globalSettingsMarkers`（默认这两条 + `# 用户全局偏好`）。
-- **文件 + 上下文辅助**（更稳）：读磁盘 `AGENTS.md`，取第一行（去掉 `#` 和空白后的前 20 字）或开头一段，看它出现在哪条开头 user 消息里；命中就认那条。注意：DSH 只在会话首轮注入 AGENTS.md，后来改文件不重载——旧会话里是旧内容，磁盘新版可能对不上；所以文件辅助放第二层，对不上就靠上下文特征。
-- **识别不到**：跳过替换、记日志 `global-settings-not-found`（不乱删、宁可不替换），提示用户配置 `globalSettingsMarkers`。
-- 更后的备选（先不做）：插件层把会话里 `agent-instructions` 事件的文本指纹写进 state，代理按指纹找。
-
-`globalSettingsMarkers` 说明（写给用户看的）：它标记的是「用户加载进上下文、但不在 SYSTEM 里的东西（如 AGENTS.md 全局设置）」的识别特征。命中特征的那条消息在上下文替换时会原样保留在 base 前面，不会被打包进 base。
+- 配置项 `globalSettingsFiles`（默认 `["$DSH_HOME/AGENTS.md"]`）：全局设置文件路径数组，用户可配多个文件（文件1、文件2、文件3），按顺序读取全文，都放在 base 前面。支持 `$DSH_HOME`、`$DSH_AGENTS_HOME`、`~` 展开。
+- 每个文件按 DSH 的模板包装成块：`<system-reminder>` + `The following workspace instructions may be relevant to your work. ...` + `Instructions from: <路径>` + 文件全文 + `</system-reminder>`。
+- 读文件失败/文件不存在：跳过该文件并记日志（其余文件照用）。
+- 不再从请求里匹配全局设置块，也不做上下文/文件特征比对。请求里 marker 之前的原全局设置块、Auto map、runtime-context、skills、time-context 等随旧内容一起被替换掉。
+- 2026-12-18 新会话实测（session-65c0849b，测试全局设置与会话边界）：原始请求 messages 只有 1 条 role=user，content 是 6 个 text 块——用户消息、Auto map、agent-instructions 全局设置（agent-instructions 基线在 b2，10711 字）、runtime-context、skill-catalog、time-context。即 `内容1 → 全局设置 → 内容2 → marker`，所以不必区分内容与全局设置的边界；把全局设置文件直接读出来放 base 前即可。
 
 ### 改写步骤
 
 1. 遍历 messages 提文本（string 或 block 数组），在开头 260 字符内 `indexOf(marker)`，取**第一条**命中 `hitIndex`。
 2. 没找到 → 不替换，日志 `anchor-not-found`。
 3. hitIndex 那条是 tool_result → 跳过（不切 tool 对中间）。
-4. 确定 `keepStart`（全局设置块之后）；若 `keepStart > hitIndex`（异常）→ 不替换。
-5. 新 messages = `[...保留前缀(全局设置)]` + `[{role:"user", content:[{type:"text", text: base}]}]` + `[...messages.slice(hitIndex)]`。
-6. 孤儿 tool_result 前补空 tool_use；首条非 system 消息不是 user 时补 `(context starts here)` user 消息。
-7. 自检：序列化后必须能搜到 base 前 N 字符（如 40 字）；找不到 → 回滚原 messages，日志 `self-check-failed`。
-8. `system`、`tools` 等字段原样；不写回会话日志。
+4. 开头消息 = `{role:"user", content:[{type:"text", text: 全局设置文本}(有才放), {type:"text", text: base}]}`；新 messages = `[开头消息, ...messages.slice(hitIndex)]`。
+5. 孤儿 tool_result 前补空 tool_use。
+6. 自检：序列化后必须能搜到 base 前 N 字符（如 40 字）；找不到 → 回滚原 messages，日志 `self-check-failed`。
+7. `system`、`tools` 等字段原样；不写回会话日志。
 
 返回 `{ changed, messages, replacedCount, hitIndex, reason }`。
 
@@ -176,7 +171,7 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 ## 7. 增量提醒（notify）
 
 - 触发：`nudge` 且 `tokenMonitor` 且 增长 ≥ 阈值；files 三态允许；距 base mtime ≥ 冷却（`cooldownMin=30`）。
-- 注入：临时在发给上游的 messages 末尾追加一条 user 提醒（不写回会话日志）；按三态选 `nudgeText` / `nudgeTextNoBase`；注入后的下一轮 usage 作新基线。
+- 注入：临时在发给上游的 messages 末尾追加一条 user 提醒（不写回会话日志）；按三态选 `nudgeText` / `nudgeTextNoBase`；提醒正文带旧 marker、新 marker 和规则；**注入提醒本身不重置基线**，下一轮 usage 继续累计、仍会提醒；只有 ctx_incr / ctx_init 落盘后（重置监控状态，或 meta.updatedAt 变化触发 baseKey 重置）才以新的 usage 作基线。
 - **单轮最多提醒一次，怎么判（2026-12-18 定，取最简单的）**：代理记「本轮最后一条不是 tool_result 的 user 消息」的文本指纹；同一指纹只提醒一次。同轮后续步请求的最后一条 user 消息是 tool_result，不视为新一轮、不重复提醒；新轮用户发新消息 → 指纹变 → 可再提醒。不依赖 DSH 内部机制。
 
 ## 8. 上下文处理：规则（context/rules）
@@ -191,16 +186,13 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 
 - **`rulesFile`（2026-12-18 定）**：默认空 → 用内置规则；非空 → 用用户自己的规则文件。**`rulesFile` 非空时 `processRule` 无效**，以用户自己定的规则为准（写进配置说明）。
 - **`rulesApplyMode`（2026-12-18 定）**：默认 `inject`——每次增量提醒都注入完整规则。提醒与文档里要写：「如果没有修改处理规则的打算，建议改成 `once`；`inject` 改成 `once` 时，已经产生的 base 需要主动修改、把处理规则内容补进去。」`once` = 初次全量时把规则整理进 base 开头，之后不再注入；`custom` = 自行决定加载方式。
-- **规则文件结构（2026-12-18 定）**：自定义规则文件要包含三节全部内容——
-  1. marker 介绍；
-  2. marker 如何选取；
-  3. 处理文件（上下文）的规则内容。
-  三节都在，用户想改 marker 选取的内容也可以直接改（整份都能改）。用户要自己加规则文件，参照插件附带的《规则文件参考》（内置规则文件，实现时随插件提供，如 `docs/规则文件参考.md` 或 `plugin/rules/default.md`），整份写全。
+- **规则内容（2026-12-18 晚更新）**：内置规则 = 「怎么做（流程）+ 格式 + 内容规则（三档）」。marker 由代理每轮注入标签、由 `ctx_process` 返回，不再由模型挑选，规则里不再有 marker 介绍 / 选取两节。`rulesFile` 非空时整份用用户自己的文件。处理过程只用工具和 base 文件（增量含旧 marker 那条、不含新 marker 那条）；读 state 下的 tags 文件或 proxy.log 核对标签和替换是否生效属于排障/验证，不进每次处理的步骤。
 
 ## 9. 上下文处理：实现（context/process）+ 工具
 
 判断在模型、脚本只落盘（不写按内容匹配的删除规则）。工具清单（2026-12-18 已确认，6 号待看）：
 
+0. `ctx_process`（2026-12-18 晚新增，提供给 DSH）：主动增量/全量处理前调，一次返回模式（first/incr/closed）、旧 marker、新 marker、规则、base/meta 路径与状态。原 `ctx_marker` 不再提供给 DSH，新旧 marker 由 `ctx_process` 一起返回。
 1. `ctx_status`：看当前会话 base/meta/marker、监控与提醒状态、文件名是否需校正。
 2. `ctx_check`：体检 base/meta（BOM、UTF-8、marker 长度与命中、baseBytes 一致）。
 3. `ctx_init`：初次全量落盘（base 文本/文件 + marker；后缀命名则改名并回报）。
@@ -236,7 +228,7 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 | `nudge.growthThreshold` | 50000 | 增量 token 阈值 |
 | `nudge.cooldownMin` | 30 | 冷却（按 base mtime） |
 | `nudge.text` / `nudge.textNoBase` | 内置 | 两种提醒文案 |
-| `globalSettingsMarkers` | 内置：`The following workspace instructions`、`Instructions from:`+`AGENTS.md`、`# 用户全局偏好` | 识别「SYSTEM 外、被加载进上下文、替换时须原样保留」的内容（如全局设置 AGENTS.md）的特征 |
+| `globalSettingsFiles` | `["$DSH_HOME/AGENTS.md"]` | 全局设置文件路径数组；按顺序读取全文放在 base 前面（支持多个文件，支持 `$DSH_HOME` / `$DSH_AGENTS_HOME` / `~` 展开） |
 
 ## 12. 错误处理与降级：代理就绪与端口
 
@@ -258,14 +250,14 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 5. 「一轮」定义（原第 5 条）：取最简单——最后一条非 tool_result 的 user 消息指纹。
 6. rulesApplyMode 默认 `inject`，并提醒「没打算改规则建议 once；inject 改 once 时已产生的 base 需主动补规则内容」。
 7. 工具 3、4 内部自动重置提醒状态，无需调 6；6 标非常用（待确认是否保留）。
-8. 全局设置识别方案见 §5（只根据上下文的特征匹配；文件+上下文辅助第二层；识别不到跳过替换）。
+8. 全局设置：2026-12-18 晚改为直接读 `globalSettingsFiles`（默认 `$DSH_HOME/AGENTS.md`）列出的文件放 base 前，不做匹配（见 §5）。
 9. 配置字段名：见 §11（已按意见补说明）。
 10. 会话搬家：后面对。
 
 ### 2026-12-18 第二轮（主人定）
 - 规则文件：自定义规则文件包含三节全部内容，用户想改 marker 选取的内容也能改（整份可改）。
 - 工具 6：不挂工具，内部留着。
-- 全局设置识别：按 §5 方案先那样做。
+- 全局设置：2026-12-18 晚改定，去掉匹配，直接读 `globalSettingsFiles` 列出的文件（默认 `$DSH_HOME/AGENTS.md`），全部放在 base 前面。
 - 会话名拿不到时：回退 `<sid>.md` 并写明本次原因，按原因建议开 extendMatch 还是改 `filenameWithSessionName`。
 
 仍待：§12 端口动态的 DSH baseURL 运行期修改可行性（实现前验证）。

@@ -1,31 +1,65 @@
 # dsh-context-replace
 
-DeepSeek Harness 的上下文整片替换插件（自建，用来替代 billion-context + 本地补丁链）。
+DeepSeek Harness 的上下文整片替换（自建）。
 
-把会话最早的一段历史换成一份独立的 base 文件（整理稿），每轮只发 base + 最近消息；会话日志不动。
+把会话最早的一段历史换成一个独立的 base 文件（整理稿），每轮只发 base + 最近消息；会话日志不动。
+替换时保留顶层 system；每轮从配置的全局设置文件列表（默认 `$DSH_HOME/AGENTS.md`）读全文，和 base 一起放在 marker 之前；marker 之前的内容（含原请求里的全局设置块与各种注入）全部交给 base。
 
-## 为什么自建
+## 功能说明与理念
 
-- bili（billion-context）要靠改它打包后的 dist/index.js 才能做替换，升级即失效，自动更新会把补丁埋掉。
-- DSH 有公开的 `baseURL` 配置和 `x-deepseek-harness-session-id` 请求头：本地代理按头里的 session id 就能找到 base，不用 hook fetch。
-- 不再依赖第三方插件的内部结构。
+本功能直接舍弃过去无用的上下文信息，只留下有用的信息。就像人不会记起几天前具体几点几分具体在干什么，base 里只留该留的东西：规则、结论、路径、命令、数字、承诺、踩过的坑。
 
-## 模块（每块一个目录，各自 README 写明代码作用）
+本功能没有像其它上下文压缩那样留下可以查看当时具体信息的口子。理论上通过解析会话的 zstd 日志文件仍然能够找到当时的详细信息，但这只能通过脚本逐帧匹配来找，代价较高。
 
-| 模块 | 目录 | 作用 |
+此外，本功能理论上和其它上下文压缩功能、或其它运行时修改上下文内容的功能互斥，不推荐同时使用。想同时使用时需自行调整上下文处理规则：如果某功能会在上下文中留下标记 / 索引等信息，在规则中要求处理时保留这些标记 / 索引，就会有一定的兼容性；但如果想确保兼容，最好删去所有处理规则，自己一点点详细设置哪些能处理、哪些怎么处理。
+
+## 各层作用
+
+| 层 | 目录 | 作用 |
 | --- | --- | --- |
-| 代理加载 | `src/loader/` | 随 DSH 拉起/停掉自建代理，健康检查、失败回退 |
-| 代理本体 | `src/proxy/` | 本地 Anthropic 代理：收请求、改 messages、透传上游与流式响应、其它路径直通 |
-| 会话判断 | `src/session/` | 从请求头 session id 判断会话，识别压缩请求 |
-| 替换实现 | `src/replace/` | 按 marker 找切点、整片替换、保留顶层 system 与全局设置、修补 tool 配对 |
-| 替换文件管理 | `src/files/` | 按 sid 找 base/meta、文件名是否含会话名、扩展匹配范围、校正文件名 |
-| 增量 token 监控 | `src/nudge/token-monitor/` | 从响应 usage 量增量 |
-| 增量提醒 | `src/nudge/notify/` | 单轮最多一次提醒，初次/增量文案 |
-| 上下文处理-处理规则 | `src/context/rules/` | 三档处理规则、规则文件位置、生效方式 |
-| 上下文处理-处理实现 | `src/context/process/` | 按规则生成/更新 base 与 meta |
-| 会话搬家 | `src/migrate/` | 把 base 迁到新会话 |
-| 配置文件 | `src/config/` | 配置加载与关闭行为说明 |
+| 代理层 | `src/proxy/` | 在 DSH 启动时加载代理，使后续替换层可以正常生效 |
+| 替换层 | `src/replace/` | DSH 请求时通过代理拦截，替换掉请求中需要替换的内容 |
+| 提醒层 | `src/reminder/` | 负责监控上次处理后新增了多少 token，达到设定的提醒阈值后发出增量上下文处理提醒 |
+| 上下文处理层 | `src/context/` | 将当前上下文交给模型判断哪些内容可以合并 / 修改 / 删除，处理后的内容存放到 base 中；代理层替换上下文内容时会使用 base 替换掉原来的内容 |
+| 拓展层 | `src/extend/` | 存放与上下文替换相关的拓展功能（会话搬家、zstd 会话日志瘦身、用户拓展使用技巧） |
+| 配置层 | `src/config/` | 存放配置信息 |
+| 工具层 | `src/tools/` | 提供给 DSH 的工具清单与统一入口（`src/tools/README.md`） |
 
-## 状态
+## 状态（2026-12-18）
 
-骨架阶段。各模块具体设计先与主人逐块确认，再写实现。
+核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs，含假上游端到端。
+
+## 目录
+
+| 路径 | 作用 |
+| --- | --- |
+| `src/proxy/loader.mjs` | 拉起 / 复用 / 停掉代理（供 DSH 插件层调用） |
+| `src/proxy/proxy.mjs` | 本地代理：health、替换、提醒、转发上游、流式透传、SSE usage 解析、动态端口 |
+| `src/replace/session.mjs` | 读请求头判断会话 sid / 是否压缩请求 |
+| `src/replace/replace.mjs` | 全局设置文件读取、marker 切点、整片替换、孤儿 tool_result 修补、自检 |
+| `src/replace/files.mjs` | base/meta 查找三态、文件名净化、extendMatch、sessions 映射 |
+| `src/reminder/monitor.mjs` | usage 记增量、基线管理、关后重开清零 |
+| `src/reminder/notify.mjs` | 提醒判定（阈值/冷却/单轮一次/初次）与文案 |
+| `src/context/rules.mjs` | 三档处理规则文本（怎么做 + 格式 + 内容规则） |
+| `src/context/process.mjs` | ctx_process / ctx_init / ctx_incr / ctx_check / ctx_status（只落盘与返回状态，不判断内容） |
+| `src/extend/README.md` | 拓展层：会话搬家、zstd 会话日志瘦身（占位，后续做） |
+| `src/extend/USER-TIPS.md` | 用户可主动利用本功能做什么的技巧与经验 |
+| `src/config/index.mjs` | 配置默认值与加载（热读） |
+| `src/tools/index.mjs` | 提供给 DSH 的工具清单与统一入口 |
+| `docs/DESIGN.md` | 设计 v0.3（各模块设计 + 决议记录） |
+| `docs/REQUIREMENTS.md` | 需求整理 |
+| `test/run.mjs` | 自测（node test/run.mjs） |
+
+## 跑起来
+
+```powershell
+node test/run.mjs
+# 手动起代理（默认读 config/config.json；从 config.example.json 复制一份）
+node src/proxy/proxy.mjs --config config/config.json
+```
+
+配置字段见 `docs/DESIGN.md` §11 与 `config/config.example.json`。
+
+## 还没做
+
+- `ctx_move`（会话搬家）、zstd 会话日志瘦身（见 `src/extend/README.md`）、规则参考文件 `docs/RULES-REFERENCE.md`。
