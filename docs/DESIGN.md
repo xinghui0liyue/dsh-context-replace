@@ -277,7 +277,8 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 1. **替换失败默认报错**：配置 `replace.passThroughOnError`（默认 `false`）。有 base 时找不到 marker、base/meta 损坏、替换处理出错 → 不转发上游，直接返回 HTTP 400 `{type:error, error:{type:'context_replace_error', message:'本会话上下文替换功能异常：…请交由其它会话排查处理，或禁用本会话的上下文替换'}}`，并记 `[ctx] fail … passThrough=…`；设为 `true` 才静默透传（风险：全量未处理上下文发上游，可能上下文爆掉/长时间压缩/丢信息）。
 2. **禁用/启用工具 `ctx_toggle(sid, action)`**：`disable` 把该会话的 base/meta 改名加 `_disable` 后缀（从下一轮起只透传），`enable` 去掉后缀恢复；已禁用再禁用/已启用再启用/无 base/旧格式命名都有提示。实现在 `src/context/process.mjs` 的 `ctxToggle`。
 3. **配置写坏不静默**：`loadConfig` 在 JSON 解析失败/读失败/顶层非对象时设 `cfg.configError`（文件不存在不算错），代理写 `[config] error` 日志（去重），`ctx_process` 返回并输出 `配置警告:` 行，增量提醒末尾附 `[配置警告]`。
-4. **提交前自动备份**：`config.autoBackup`（默认 true）；`ctx_init` / `ctx_incr` 写盘前把旧 base/meta 备份到 baseDir 同目录（命名规范 `原文件名_YYYYMMDD-HHMM.md`，同分钟重复加 `-2` 等），返回 `backup` 文件列表。
+4. **提交前自动备份**：`config.autoBackup`（默认 true）；`ctx_init` / `ctx_incr` 写盘前把旧 base/meta 备份到 baseDir 同目录（命名规范 `原文件名_YYYYMMDD-HHMM.md`，同分钟重复加 `-2` 等），返回 `backup` 文件列表。`config.autoBackupKeep`（默认 3）按会话只保留最新 N 份备份（超出删最早的 .md/.meta.json 对，0=不自动删），返回额外带 `pruned` 列表。
 5. **`ctx_append` 工具**（`src/context/append.mjs`）：按 marker 区间（旧 marker 含 → 新 marker 不含）从会话日志取原文追加进 base：只取真实用户类消息的 text 块和 assistant 回复正文、按块跳过 `<system-reminder>`、清 `<ctxmark>` 标签、跳过工具输出与空消息，段头 `--- [seqN] role (时间) ---`；不改 meta/marker，追加后由模型删改再 `ctx_incr`。
 6. **标题取不到回退**：`src/replace/title-fallback.mjs`。标题取不到且目录里有带会话名 base 时：配置文件存在则临时把 `extendMatch` 设为 true（保留其它字段）并写 notice；不存在则不自动建配置，只写异常 notice。notice 由代理附在该会话下一次请求末尾（临时 user 消息，取一次即删），让模型在回复里向用户说明。
-7. 还没做（写进 README「还没做」）：`ctx_thin` 的「关 DSH 时自动瘦身」脚本钩子；多 provider 链路（加载方式配置默认 llm-deepseek + 加载失败换其它链路的配置与日志提示）。
+7. **多 provider 链路**（2026-12-19 实现，`src/proxy/endpoint.mjs`）：`proxy.providerLoadMode` 选加载方式（默认 `llm-deepseek`；可 `auto` 扫所有 `llm-*` 条目，或写具体条目 id/包名如 `llm-pi-ai`），`proxy.providerFallback` 为 true 时配置的链路失败依次尝试其它 `llm-*` 条目并在日志写 warn；只改 config 里指向本机回环的 `baseURL`（含嵌套 `providers.<id>.baseURL`），外部地址不动。返回 `entryId`/`urls`/`fallbackUsed`/`tried`。
+8. 还没做（写进 README「还没做」）：`ctx_thin` 的「关 DSH 时自动瘦身」脚本钩子。

@@ -2,9 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const DEFAULTS = {
-  proxy: { enabled: true, port: 18900, upstream: 'https://api.deepseek.com/anthropic' },
+  proxy: { enabled: true, port: 18900, upstream: 'https://api.deepseek.com/anthropic', providerLoadMode: 'llm-deepseek', providerFallback: false },
   replace: { enabled: true, passThroughOnError: false },
   autoBackup: true,
+  autoBackupKeep: 3,
   baseDir: '',
   filenameWithSessionName: true,
   extendMatch: false,

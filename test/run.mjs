@@ -427,6 +427,31 @@ ep = syncRuntimeBaseURL({ entries: function* () {} }, 18901)
 ok('endpoint: 找不到 entry 返回 no-entry', ep.ok === false && ep.reason === 'no-entry')
 eq('endpoint: runtimeBaseURLFor 保留路径与处理默认端口', runtimeBaseURLFor('http://127.0.0.1:18900/anthropic', 18900), { ok: true, changed: false, url: 'http://127.0.0.1:18900/anthropic' })
 
+// 14b. 多 provider：加载方式（providerLoadMode）与失败换链路（providerFallback）
+const mkEntry = (id, name, cfg) => ({
+  options: { id, name, config: cfg },
+  updates: [],
+  update(o) { this.updates.push(o); this.options.config = o.config; return Promise.resolve() },
+})
+const mpDs = mkEntry('llm-deepseek', '@deepseek-ai/dsh-llm-deepseek-api-key', { baseURL: 'http://127.0.0.1:18900/anthropic' })
+const mpPi = mkEntry('llm-pi-ai', '@deepseek-ai/dsh-llm-pi-ai', { providers: { foo: { baseURL: 'http://localhost:18900/v1', apiKey: 'x' }, bar: { baseURL: 'https://api.example.com' } } })
+const mpLoader = { entries: function* () { yield mpDs; yield mpPi } }
+let mp = syncRuntimeBaseURL(mpLoader, 18902)
+ok('endpoint: 默认加载方式只改 llm-deepseek', mp.ok && mp.entryId === 'llm-deepseek' && mpDs.updates.length === 1 && mpPi.updates.length === 0)
+mp = syncRuntimeBaseURL(mpLoader, 18902, { mode: 'llm-pi-ai' })
+ok('endpoint: 指定加载方式改对应 provider 的嵌套 baseURL（保留外部地址与其它字段）', mp.ok && mp.changed && mp.entryId === 'llm-pi-ai' && mpPi.updates.length === 1 && mpPi.updates[0].config.providers.foo.baseURL === 'http://127.0.0.1:18902/v1' && mpPi.updates[0].config.providers.bar.baseURL === 'https://api.example.com' && mpPi.updates[0].config.providers.foo.apiKey === 'x')
+mp = syncRuntimeBaseURL(mpLoader, 18902, { mode: 'auto' })
+ok('endpoint: auto 加载方式扫描所有 llm-* 条目（已同步的不重复改）', mp.ok && mp.entryId === 'llm-deepseek' && mp.changed === false && mpDs.updates.length === 1 && mpPi.updates.length === 1)
+const mpDsOnly = { entries: function* () { yield mpDs } }
+mp = syncRuntimeBaseURL(mpDsOnly, 18903, { mode: 'llm-pi-ai', fallback: false })
+ok('endpoint: 配置链路不存在且 fallback=false 报 no-entry', mp.ok === false && mp.reason === 'no-entry')
+mp = syncRuntimeBaseURL(mpDsOnly, 18903, { mode: 'llm-pi-ai', fallback: true })
+ok('endpoint: 配置链路不存在且 fallback=true 改用它并标 fallbackUsed', mp.ok && mp.changed && mp.fallbackUsed === true && mp.entryId === 'llm-deepseek' && mpDs.updates.length === 2 && mp.urls[0] === 'http://127.0.0.1:18903/anthropic')
+const mpExt = mkEntry('llm-pi-ai', '@deepseek-ai/dsh-llm-pi-ai', { providers: { foo: { baseURL: 'https://api.example.com' } } })
+const mpExtLoader = { entries: function* () { yield mpExt; yield mpDs } }
+mp = syncRuntimeBaseURL(mpExtLoader, 18904, { mode: 'llm-pi-ai', fallback: true })
+ok('endpoint: 配置链路无可改回环地址时 fallback=true 换其它链路', mp.ok && mp.fallbackUsed === true && mp.entryId === 'llm-deepseek' && mpExt.updates.length === 0 && mpDs.updates.length === 3)
+
 // 15. zstd 会话日志瘦身 ctx_thin
 if (typeof zlib.zstdCompressSync !== 'function') {
   console.log('SKIP zstd thin tests (当前 node 不支持内置 zstd，请用 DSH 的 node 24 运行)')
@@ -606,6 +631,23 @@ ok('backup: ctx_incr 自动备份旧 base/meta 到同目录', Array.isArray(bkRe
 ok('backup: 备份内容是旧 base', fs.readFileSync(bkRes.backup[0], 'utf8') === base2)
 const bkResOff = ctxIncr({ config: { ...bkCfg, autoBackup: false }, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第三版\n四', marker: 'type="text" time="2026-12-18 12:07:00">m444</acp>' })
 ok('backup: autoBackup=false 不备份', Array.isArray(bkResOff.backup) && bkResOff.backup.length === 0)
+
+// 18b. autoBackupKeep：按会话只保留最新 N 份（默认 3），0 不自动删，不碰别的会话备份
+const bkBaseDir = path.dirname(bkRes.basePath)
+const bkGen = []
+for (let i = 0; i < 4; i++) {
+  bkGen.push(ctxIncr({ config: bkCfg, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第' + (i + 5) + '版', marker: 'type="text" time="2026-12-18 12:1' + i + ':00">m55' + i + '</acp>' }))
+}
+const bkNames = () => fs.readdirSync(bkBaseDir).filter((f) => /^备份测试_session-bk_\d{8}-\d{4}(-\d+)?(\.md|\.meta\.json)$/.test(f))
+const bkKept = bkNames().filter((f) => f.endsWith('.md')).sort()
+const bkNewest = bkGen.slice(-3).map((r) => path.basename(r.backup[0])).sort()
+ok('autoBackupKeep: 默认保留最新 3 份（md+meta 成对）', bkKept.length === 3 && JSON.stringify(bkKept) === JSON.stringify(bkNewest) && bkNames().filter((f) => f.endsWith('.meta.json')).length === 3 && !fs.existsSync(bkRes.backup[0]) && bkGen[3].pruned.length === 2 && bkGen[0].pruned.length === 0)
+const bkOther = path.join(bkBaseDir, '别的会话_session-other_20260101-0000.md')
+fs.writeFileSync(bkOther, 'other')
+const bkKeep0 = ctxIncr({ config: { ...bkCfg, autoBackupKeep: 0 }, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第9版', marker: 'type="text" time="2026-12-18 12:19:00">m559</acp>' })
+ok('autoBackupKeep=0: 不自动删', bkKeep0.pruned.length === 0 && bkNames().filter((f) => f.endsWith('.md')).length === 4 && fs.existsSync(bkOther))
+const bkKeep1 = ctxIncr({ config: { ...bkCfg, autoBackupKeep: 1 }, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第10版', marker: 'type="text" time="2026-12-18 12:20:00">m560</acp>' })
+ok('autoBackupKeep=1: 只留最新 1 份且不碰别的会话', bkNames().filter((f) => f.endsWith('.md')).length === 1 && path.basename(bkKeep1.backup[0]) === bkNames().find((f) => f.endsWith('.md')) && fs.existsSync(bkOther))
 
 // 19. ctx_append：按 marker 区间从会话日志取原文追加
 if (typeof zlib.zstdCompressSync === 'function') {

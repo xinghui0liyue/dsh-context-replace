@@ -17,6 +17,7 @@
 - `replace.enabled`（默认 `true`）：上下文替换功能启用开关（热改）。`false` 时代理常驻、纯透传，不替换、不提醒、不监控。
 - `replace.passThroughOnError`（默认 `false`）：有 base 但替换失败（找不到 marker、base/meta 损坏、替换出错）时怎么办。`false`（默认）：本轮直接返回错误（提示「本会话上下文替换功能异常：…请交由其它会话排查处理，或禁用本会话的上下文替换」），不把整份未处理历史发给上游。`true`（静默透传）：照旧把请求原样转发——**风险**：上下文替换突然失效时会传递全量未处理的上下文，可能上下文爆掉、触发很长时间的压缩且可能丢失一些信息。非排障需要不建议打开。
 - `autoBackup`（默认 `true`）：`ctx_init` / `ctx_incr` 提交前自动把旧的 base 与 meta 备份到 baseDir 同目录（命名 `原文件名_YYYYMMDD-HHMM.md` / `.meta.json`，同一分钟重复提交加 `-2`、`-3` 后缀）；返回里带 `backup` 路径。设 `false` 关闭。
+- `autoBackupKeep`（默认 `3`）：每次提交备份后，按会话只保留最新 N 份备份（`.md` 与 `.meta.json` 成对删除），超出的最早那份被清掉；`0` 表示不自动删。按每个会话自己的 base 文件名计，不同会话互不影响；只清自动备份命名（`原文件名_YYYYMMDD-HHMM(-k)`）的文件，不碰 `_disable`、`_zstd_` 和其它会话。
 - `tokenMonitor`（默认 `true`）：关闭后不监控增量 token，增量提醒不会触发；重新开启时从重开后第一次请求的 usage 重新起算（清零）。
 - `nudge`（默认 `true`）：增量提醒开关（暂停用）；监控开着时重新开启会继续提醒。
 
@@ -24,6 +25,8 @@
 
 - `proxy.port`（默认 `18900`）：优先端口；被别的程序占用时先健康检查（是本代理就复用），不是就换空闲端口启动、写 `state/proxy.json` 并记日志，插件会把 llm-deepseek 的运行时 baseURL 跟到实际端口（只改运行期，不写盘）。
 - `proxy.upstream`（默认 `https://api.deepseek.com/anthropic`）：上游地址。
+- `proxy.providerLoadMode`（默认 `llm-deepseek`）：加载方式——端口变化后要同步运行时 baseURL 的 llm provider。`llm-deepseek`：找 llm-deepseek 条目；`auto`：扫描所有 `llm-*` 插件条目；也可写具体条目 id 或包名（如 `llm-pi-ai`、`@deepseek-ai/dsh-llm-pi-ai`）。只改 config 里指向本机回环的 `baseURL`（含嵌套 `providers.<id>.baseURL`），外部地址不动。
+- `proxy.providerFallback`（默认 `false`）：配置的加载方式失败/找不到时，是否依次尝试其它 `llm-*` 链路；`true` 时换成另一条并在日志写 warn（说明哪条失败、原因、改用了哪条）。
 
 ## 文件与命名
 

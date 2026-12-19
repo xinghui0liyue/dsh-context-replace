@@ -33,17 +33,59 @@ function backupBeforeWrite({ files, config }) {
   const baseName = path.basename(files.basePath)
   const metaName = metaFilename(baseName)
   const stampStr = stamp()
-  let b = '', m = ''
-  for (let k = 1; k < 50; k++) {
-    const suf = k === 1 ? stampStr : stampStr + '-' + k
-    b = path.join(dir, backupFilename(baseName, suf))
-    m = path.join(dir, backupFilename(metaName, suf))
-    if (!fs.existsSync(b) && !fs.existsSync(m)) break
-  }
+  const [b, m] = nextBackupPaths(dir, baseName, metaName, stampStr)
   const out = []
   try { if (fs.existsSync(files.basePath)) { fs.copyFileSync(files.basePath, b); out.push(b) } } catch {}
   try { if (files.metaPath && fs.existsSync(files.metaPath)) { fs.copyFileSync(files.metaPath, m); out.push(m) } } catch {}
   return out
+}
+
+// 同一分钟内多次提交用 -2、-3… 递增：扫本分钟已有最大序号再 +1（旧备份被清理后也不复用旧序号，保证按名字排序就是时间顺序）。
+function nextBackupPaths(dir, baseName, metaName, stampStr) {
+  let maxK = 0
+  try {
+    const stem = baseName.replace(/\.md$/, '')
+    const esc = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp('^' + esc + '_' + stampStr + '(?:-(\\d+))?\\.(md|meta\\.json)$')
+    for (const f of fs.readdirSync(dir)) {
+      const m = re.exec(f)
+      if (m) maxK = Math.max(maxK, m[1] ? Number(m[1]) : 1)
+    }
+  } catch {}
+  const k = maxK + 1
+  const suf = k === 1 ? stampStr : stampStr + '-' + k
+  return [path.join(dir, backupFilename(baseName, suf)), path.join(dir, backupFilename(metaName, suf))]
+}
+
+// 按会话清理旧的自动备份：只处理该会话的 原文件名_YYYYMMDD-HHMM(-k).md / .meta.json，
+// 保留最新 keep 份（0=不自动删）；按时间戳+序号排序，不碰别的会话与 _zstd_ 备份。
+function pruneBackups(dir, baseName, keepRaw) {
+  let keep = Number(keepRaw)
+  if (!Number.isFinite(keep) || keep < 0) keep = 3
+  keep = Math.floor(keep)
+  if (keep === 0) return []
+  const stem = baseName.replace(/\.md$/, '')
+  const esc = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp('^' + esc + '_(\\d{8}-\\d{4})(?:-(\\d+))?\\.(md|meta\\.json)$')
+  let entries = []
+  try { entries = fs.readdirSync(dir) } catch { return [] }
+  const groups = new Map()
+  for (const f of entries) {
+    const m = re.exec(f)
+    if (!m) continue
+    const key = m[1] + '-' + String(m[2] || '1').padStart(6, '0')
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(f)
+  }
+  const keys = [...groups.keys()].sort()
+  const drop = keys.slice(0, Math.max(0, keys.length - keep))
+  const removed = []
+  for (const k of drop) {
+    for (const f of groups.get(k)) {
+      try { fs.rmSync(path.join(dir, f), { force: true }); removed.push(path.join(dir, f)) } catch {}
+    }
+  }
+  return removed
 }
 
 function stamp() {
@@ -58,6 +100,7 @@ function writeBase({ config, stateDir, sid, files, baseText, marker, now }) {
   const metaPath = path.join(dir, metaFilename(files.canonical))
   fs.mkdirSync(dir, { recursive: true })
   const backup = backupBeforeWrite({ files, config })
+  const pruned = pruneBackups(dir, path.basename(files.basePath), config && config.autoBackupKeep)
   writeTextAtomic(basePath, baseText)
   const meta = { version: 1, sid, sessionName: files.title || '', marker, baseBytes: Buffer.byteLength(baseText, 'utf8'), updatedAt: now || new Date().toISOString() }
   writeTextAtomic(metaPath, JSON.stringify(meta, null, 2))
@@ -69,7 +112,7 @@ function writeBase({ config, stateDir, sid, files, baseText, marker, now }) {
   const backMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
   if (back !== baseText) throw new Error('回读 base 不一致')
   if (backMeta.baseBytes !== Buffer.byteLength(baseText, 'utf8')) throw new Error('回读 baseBytes 不一致')
-  return { ok: true, basePath, metaPath, bytes: backMeta.baseBytes, marker, renamed: !!(files.exists && files.needRename), backup }
+  return { ok: true, basePath, metaPath, bytes: backMeta.baseBytes, marker, renamed: !!(files.exists && files.needRename), backup, pruned }
 }
 
 export function ctxInit({ config, stateDir, sid, baseText, marker, now }) {

@@ -10,7 +10,7 @@
   - `/models`、`/anthropic/v1/files` 等其它路径原样透传。
   - 动态端口：优先配置端口；被占先健康检查，是本代理就复用，不是就换空闲端口并写 state 与日志。
   - 调 `replace/tags.mjs` 的 `tagMessages` 给 user 消息注入 marker 标签（先 `alloc:false` 搜旧 marker；命中后从命中位置起给保留区分配标签；无 base 时给全部 user 消息分配）。
-- `endpoint.mjs`：换端口后把 DSH 里 llm-deepseek 的运行时 baseURL 跟到实际代理端口。找到 `ctx.loader.entries()` 里 id=`llm-deepseek`（或 name 含 `dsh-llm-deepseek-api-key`）的条目，调 `entry.update({ config: { ...cfg, baseURL } })`（baseURL 是 volatile，只提交 volatile 值，不重载插件）；只换指向本机回环的地址、保留 pathname；不改磁盘的 cordis.patch.yml（重启后再同步）。entry 未挂好时重试 5 次（每 2 秒）；失败且端口与配置不一致时打 warn。
+- `endpoint.mjs`：换端口后把 DSH 里 llm provider 的运行时 baseURL 跟到实际代理端口。按 `proxy.providerLoadMode` 选条目（默认 id=`llm-deepseek` 或 name 含 `dsh-llm-deepseek-api-key`；`auto` 扫所有 `llm-*` 条目；也可写具体 id/包名），递归找 config 里所有叫 `baseURL` 的字符串（含 pi-ai 的 `providers.<id>.baseURL`），调 `entry.update({ config })`（baseURL 是 volatile，只提交 volatile 值，不重载插件）；只换指向本机回环的地址、保留 pathname；不改磁盘的 cordis.patch.yml（重启后再同步）。`proxy.providerFallback` 为 true 时主链路失败会依次试其它 `llm-*` 链路，返回 `fallbackUsed`/`tried`，日志写 warn 提示。entry 未挂好时重试 5 次（每 2 秒）。
 - `watchdog.mjs`：代理守护进程，随 DSH 宿主进程存活，定时健康检查、连续失败超过阈值就重新拉起代理（详见下面 §watchdog.mjs）。
 - 不改会话日志。
 - 提醒注入不重置 token 基线；ctx_incr / ctx_init 落盘后才重置基线。

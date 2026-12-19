@@ -31,7 +31,7 @@ marker 由代理每轮注入标签、`ctx_process` 返回，不再由模型挑�
 - 校验：base 非空、无 BOM、不含 marker、不含行首 `[tool_use` / `[tool_result` 结构字样（行内规则讨论文字不算）；marker 长度 20–60 字；新 marker 与旧 marker 不同。
 - 与 files 联动：若 base 是通过扩展匹配（sid 后缀）找到的，提醒并把文件名校正为规范名。
 - 落盘后回读校验，并自动重置提醒状态与 token 基线。
-- 自动备份：`ctx_init` / `ctx_incr` 提交前把旧 base/meta 备份到 baseDir 同目录（`config.autoBackup` 默认 `true`，可关）；返回带 `backup` 数组。
+- 自动备份：`ctx_init` / `ctx_incr` 提交前把旧 base/meta 备份到 baseDir 同目录（`config.autoBackup` 默认 `true`，可关）；返回带 `backup` 数组。`config.autoBackupKeep`（默认 3，0=不自动删）按会话只保留最新 N 份备份，超出删最早的，返回带 `pruned`。
 - `ctxToggle`（`ctx_toggle` 工具）：`disable` 把会话的 base/meta 改成 `_disable` 后缀（下一轮起只透传），`enable` 去掉后缀恢复；已禁用再禁用/已启用再启用给相应提示；只认新命名 `_disable`（旧格式 `.disabled-`/`.off-` 提示手工改）。
 - 对外工具：`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_toggle`（清单见 `src/tools/README.md`；原 `ctx_marker` 不再对外提供，新旧 marker 由 `ctx_process` 一起返回）。
 

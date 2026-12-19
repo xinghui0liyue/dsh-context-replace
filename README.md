@@ -27,7 +27,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ## 状态（2026-12-19）
 
-核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（168 项，含假上游端到端；zstd 瘦身测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
+核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（177 项，含假上游端到端；zstd 瘦身测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
 
 ## 目录
 
@@ -35,7 +35,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 | --- | --- |
 | `src/proxy/loader.mjs` | 拉起 / 复用 / 停掉代理（供 DSH 插件层调用） |
 | `src/proxy/proxy.mjs` | 本地代理：health、替换、提醒、转发上游、流式透传、SSE usage 解析、动态端口 |
-| `src/proxy/endpoint.mjs` | 端口动态切换后把 llm-deepseek 的运行时 baseURL 跟到实际代理端口（改 volatile 值，不写盘） |
+| `src/proxy/endpoint.mjs` | 端口动态切换后把 llm provider 的运行时 baseURL 跟到实际代理端口（加载方式 `proxy.providerLoadMode`，默认 `llm-deepseek`；失败可换其它链路；改 volatile 值，不写盘） |
 | `src/proxy/watchdog.mjs` | 代理守护：定时健康检查，连续失败超过阈值就重新拉起代理；DSH 退出时自己退出 |
 | `src/replace/session.mjs` | 读请求头判断会话 sid / 是否压缩请求 |
 | `src/replace/replace.mjs` | 全局设置文件读取、marker 切点、整片替换、孤儿 tool_result 修补、自检 |
@@ -65,7 +65,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 1. 把插件加进 DSH profile：profile 的 `package.json` 里 `dependencies` 加 `dsh-context-replace`（本地开发用 `link:` 指到本项目，或装包名），`dsh.profile.bundles` 加 `dsh-context-replace`。插件自带 `cordis.patch.yml`，会插入 `context-replace` 条目。
 2. 让 DSH 的模型请求走代理：profile 的 `cordis.patch.yml` 里给 `llm-deepseek` 配 `config.baseURL: http://127.0.0.1:18900/anthropic`（端口和配置里 `proxy.port` 一致）。
-   注意 baseURL 必须指向本机回环地址（127.0.0.1 / localhost）；插件只会把这种地址的运行时 baseURL 跟到实际端口，外部地址不动。
+   注意 baseURL 必须指向本机回环地址（127.0.0.1 / localhost）；插件只会把这种地址的运行时 baseURL 跟到实际端口，外部地址不动。用别的 provider（如 `llm-pi-ai`）时，把它的 baseURL 同样指向代理，并在配置里把 `proxy.providerLoadMode` 设成该条目 id（或 `auto`）。
 3. 避免和 DSH 原生压缩冲突：profile 的 `cordis.patch.yml` 里加 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时也会用 internal/config hook 自动禁用这两个插件）。
 4. 重启 DSH。日志里出现 `[context-replace] loaded`、`proxy ready port=...`、`watchdog started`、`Host ready` 就是装好了。
 
@@ -96,7 +96,7 @@ node src/proxy/proxy.mjs --config config/config.json
 
 1. **会话识别**：代理读请求头 `x-deepseek-harness-session-id`（会话 id）和 `x-deepseek-harness-compact`（1 表示压缩请求，不处理），见 `src\replace\session.mjs`。不依赖工具清单或工具注册。头名或含义变了 → 认不出会话，不替换、不打标签；升级后看 `state\proxy.log` 还有没有 `applied sid=...`。
 2. **请求走代理的方式**：靠 `llm-deepseek` 的 `baseURL` 指向本机回环代理（`/anthropic` 前缀会被剥掉再转发上游）；替换依赖 `/v1/messages` 请求体里的 `messages` 与 text / tool_result 内容块结构；token 监控依赖流式响应里的 `usage`。DSH 换模型链路（不再走 `llm-deepseek` 的 baseURL）、或改请求/响应格式 → 代理收不到请求或解析失败。升级后看日志 `applied`、`usage` 的 growth 是否照常累计。
-3. **代理的加载与端口同步**：插件加载时用 DSH 的 node 自己拉起 `src\proxy\proxy.mjs` 并等 health，再拉起 `src\proxy\watchdog.mjs`；端口被占时换空闲端口，并通过 `ctx.get('loader')` 的 `loader.entries()` 找 `llm-deepseek` 条目、`entry.update({ config })` 改运行时 baseURL（`src\proxy\endpoint.mjs`），只改指向本机回环的地址。DSH 改 loader entries / entry.update 的 API → 端口切换同步失效（正常端口下仍能跑，只是日志没有「llm-deepseek 运行时 baseURL」那行）。
+3. **代理的加载与端口同步**：插件加载时用 DSH 的 node 自己拉起 `src\proxy\proxy.mjs` 并等 health，再拉起 `src\proxy\watchdog.mjs`；端口被占时换空闲端口，并通过 `ctx.get('loader')` 的 `loader.entries()` 按 `proxy.providerLoadMode`（默认 `llm-deepseek`，可 `auto` 或具体条目 id/包名如 `llm-pi-ai`）找 llm provider 条目、`entry.update({ config })` 改运行时 baseURL（`src\proxy\endpoint.mjs`），只改指向本机回环的地址（含嵌套 `providers.<id>.baseURL`）。`proxy.providerFallback` 为 true 时配置的链路失败会依次换其它 `llm-*` 链路并在日志写 warn。DSH 改 loader entries / entry.update 的 API → 端口切换同步失效（正常端口下仍能跑，只是日志没有运行时 baseURL 那行）。
 4. **工具挂载 API**：`defineTool`（参数是字段名到 schema 的映射，不是 JSON Schema）、`agent.ctx.tools.register`、`ctx.agents.list()`、`ctx.get('sessionTitle').get()`（返回对象取 `.title`）。这些变了 → 工具挂不上或标题取不到；升级后看日志有没有「挂上下文处理工具失败」、文件名是否退回 `<sid>.md`。标题取不到只是命名变差，替换本身不受影响。
 5. **原生压缩**：要求 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时用 internal/config hook 自动禁用）。DSH 改这两个插件名/配置项，或新增别的压缩 → 可能两边都动上下文，需要重新关掉新的压缩。
 6. **全局设置**：代理每轮自己从磁盘读 `globalSettingsFiles`（默认 `$DSH_HOME\AGENTS.md`）并包成 system-reminder 放在 base 前面，不依赖 DSH 怎么注入全局设置。只要文件路径和 `DSH_HOME` 不变就不受影响。
@@ -104,10 +104,9 @@ node src/proxy/proxy.mjs --config config/config.json
 8. **Node zstd**：`ctx_thin` 需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有 `ctx_thin` 不可用。
 9. **DSH 内部标题请求的排除**：按固定文本前缀（`Generate the session title from this JSON array` / `Update the session title from this JSON object`）跳过，见 `src\proxy\proxy.mjs` 的 `isSessionTitleRequest`。DSH 改这段文案 → 标题请求会被当普通请求打标签、记 usage（不致命，但会多出提醒和用量）。
 
-一句话：头不变、模型请求仍走 llm-deepseek 的 baseURL、工具 API 不变，替换、提醒、token 监控就基本照常；日志格式只影响 `ctx_thin`，标题 API 只影响会话名。
+一句话：头不变、模型请求仍走（`proxy.providerLoadMode` 指定的）llm provider 的 baseURL、工具 API 不变，替换、提醒、token 监控就基本照常；日志格式只影响 `ctx_thin`，标题 API 只影响会话名。
 
 ## 还没做
 
 - 无（zstd 会话日志瘦身已实现，见 `src/extend/README.md`；限制见 README 与 DESIGN）。
 - `ctx_thin` 对活跃会话仍拒绝；计划加「关 DSH 时自动瘦身」的脚本钩子（关 DSH 后 / 启动前自动调用 `ctxThin`）。
-- 多 provider 链路：目前只对 `llm-deepseek` 生效；计划加「加载方式」配置（默认 `llm-deepseek`）和「加载失败是否尝试其它链路」配置（配置的链路失败时换另一条并在日志写提示）。
