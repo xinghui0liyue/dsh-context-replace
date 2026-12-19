@@ -16,7 +16,7 @@ import { loadConfig } from '../src/config/index.mjs'
 import { fixMissingTitleExtendMatch } from '../src/replace/title-fallback.mjs'
 import { ctxMove } from '../src/extend/move.mjs'
 import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
-import { runAutoThin } from '../src/extend/auto-thin.mjs'
+import { parseArgs, runThinOnExit, buildWorkerCommandLine } from '../src/extend/thin-on-exit.mjs'
 import zlib from 'node:zlib'
 import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest } from '../src/proxy/proxy.mjs'
 import { parentAlive } from '../src/proxy/watchdog.mjs'
@@ -300,7 +300,10 @@ ok('tags: 标签格式含插件名+时间+序号', /^<ctxmark p="dsh-context-rep
 ok('tags: 序号递增', st1.next === 3)
 st1.order = tm.order
 saveTagState(tdir, 'session-t', st1)
-ok('tags: newestTag 读回最新标签', newestTag(tdir, 'session-t') === st1.entries['1'].tag)
+ok('tags: newestTag 跳过 tool_result 标签，取最新文本标签', newestTag(tdir, 'session-t') === st1.entries['0'].tag)
+// 只有 tool_result 标签时退回取任意最新
+saveTagState(tdir, 'session-tr-only', { next: 4, entries: { '5': { tag: st1.entries['1'].tag, t: st1.entries['1'].t, kind: 'tool_result' } }, order: ['5'] })
+ok('tags: 全是 tool_result 标签时 newestTag 退回取它', newestTag(tdir, 'session-tr-only') === st1.entries['1'].tag)
 // 标签做 marker：tool_result 消息上的标签也能命中，替换后补 placeholder tool_use
 const trTagged = tm.tagged[1]
 const hitTr = findMarkerHit([trTagged], st1.entries['1'].tag)
@@ -469,6 +472,7 @@ if (typeof zlib.zstdCompressSync !== 'function') {
     'session-thin2': { title: '瘦身会话2', cwd: thinWd },
     'session-thin3': { title: '瘦身会话3', cwd: thinWd },
     'session-thin4': { title: '瘦身会话4', cwd: thinWd },
+    'session-thin5': { title: '瘦身会话5', cwd: thinWd },
   }))
   const thinCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: thinSessions }
   const thinMarker = '<ctxmark p="dsh-context-replace" t="11:20:00">0100</ctxmark>'
@@ -491,7 +495,7 @@ if (typeof zlib.zstdCompressSync !== 'function') {
       ev('turn/end', { turn: 1 }),
       ev('turn/start', { turn: 2 }),
       ev('step/start', { turn: 2, step: 1 }),
-      ev('user/message', { id: 'u2', role: 'user', content: [{ type: 'text', text: '这一轮是 marker 所在的用户消息' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, tagT - 800),
+      ev('user/message', { id: 'u2', role: 'user', content: [{ type: 'text', text: '这一轮是 marker 所在的用户消息，文本要足够长才能截取二十到六十字的原文片段用于测试' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, tagT - 800),
       ev('user/message', { id: 'u2i', role: 'user', content: [{ type: 'text', text: 'runtime' }], source: { kind: 'runtime-context' } }, { surfaceOp: 'append' }),
       ev('request/header', { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } }, reason: 'resume' }),
       ev('developer/message', { turn: 2, step: 1, headerSeq: 13, message: { role: 'developer', source: { kind: 'tool-registry' }, content: [{ type: 'text', text: '工具变更' }] } }, { surfaceOp: 'append' }),
@@ -535,7 +539,13 @@ if (typeof zlib.zstdCompressSync !== 'function') {
   ok('ctx_thin: 从 marker 所在 turn 开始（turn 重编号为 1）', nl.events[3].type === 'turn/start' && nl.events[3].data.turn === 1 && nl.events[5].type === 'user/message' && nl.events[5].data.content[0].text.includes('marker'))
   ok('ctx_thin: turn/step 同步重编号', nl.events[9].data.turn === 1 && nl.events[9].data.step === 1 && nl.events[12].data.turn === 2 && nl.events[13].data.turn === 2)
   ok('ctx_thin: headerSeq 与 sourceEventSeqs 引用重映射', nl.events[8].type === 'developer/message' && nl.events[8].data.headerSeq === 7 && nl.events[7].type === 'request/header' && JSON.stringify(nl.events[14].sourceEventSeqs) === '[5]')
-  ok('ctx_thin: base/meta 未动', Buffer.compare(fs.readFileSync(thinBasePath), thinBaseRaw) === 0 && Buffer.compare(fs.readFileSync(thinBasePath.replace(/\.md$/, '.meta.json')), thinMetaRaw) === 0)
+  const thinMetaPath = thinBasePath.replace(/\.md$/, '.meta.json')
+  const thinMetaBefore = JSON.parse(thinMetaRaw.toString('utf8'))
+  const thinMetaAfter = JSON.parse(fs.readFileSync(thinMetaPath, 'utf8'))
+  ok('ctx_thin: base 未动', Buffer.compare(fs.readFileSync(thinBasePath), thinBaseRaw) === 0)
+  ok('ctx_thin: 瘦身后 meta.marker 换成保留区原文片段（非 ctxmark 标签、20–60 字、不在 base 里）', tr.markerReset === true && !!tr.newMarker && thinMetaAfter.marker === tr.newMarker && tr.newMarker.startsWith('这一轮是 marker 所在的用户消息') && [...tr.newMarker].length >= 20 && [...tr.newMarker].length <= 60 && !thinBase.includes(tr.newMarker) && tr.newMarker !== thinMarker && thinMetaAfter.baseBytes === thinMetaBefore.baseBytes && typeof tr.previousMarker === 'string' && tr.warning === undefined)
+  const tagStateAfter = loadTagState(thinState, 'session-thin')
+  ok('ctx_thin: 瘦身后该会话 tags 分配表重置（next 保留、entries/order 清空）', tagStateAfter.next === 101 && Object.keys(tagStateAfter.entries).length === 0 && tagStateAfter.order.length === 0)
   const tr2 = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin', activeSids: [] })
   ok('ctx_thin: 再次调用不重复瘦身', tr2.ok && tr2.changed === false)
   assert.throws(() => ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin', activeSids: ['session-thin'] }), /正在运行/)
@@ -579,56 +589,70 @@ if (typeof zlib.zstdCompressSync !== 'function') {
   ok('ctx_thin: 被清理前缀里的 session/title 被保留', tr4.ok && tr4.changed && tr4.keptTitle === '瘦身前的标题')
   const nl4 = readZstdLog(logPath4)
   ok('ctx_thin: 标题事件在设置之后、turn 开始之前，messageSeqs 清空', nl4.events[3].type === 'session/title' && nl4.events[3].data.title === '瘦身前的标题' && Array.isArray(nl4.events[3].data.messageSeqs) && nl4.events[3].data.messageSeqs.length === 0 && nl4.events[4].type === 'turn/start')
+  const tr4b = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin4', activeSids: [] })
+  ok('ctx_thin: 带保留标题时再次调用仍是 already-thin（不重复瘦身）', tr4b.ok && tr4b.changed === false && tr4b.reason === 'already-thin')
+  // 受保护 system 头：前缀里有 system/message、保留区首表面不是 system/message 时，复制前缀最后一条作为头插到保留区开头
+  const thinLogDir5 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin5'); fs.mkdirSync(thinLogDir5, { recursive: true })
+  ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin5', baseText: thinBase, marker: thinMarker })
+  saveTagState(thinState, 'session-thin5', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+  const ev5 = mkLog(false)
+  ev5.splice(5, 0, { seq: 0, type: 'system/message', time: tagT - 59000, data: { turn: 1, step: 1, message: { role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '原始系统提示头' }] } }, surfaceOp: 'append' })
+  ev5.forEach((e, i) => { e.seq = i })
+  const i3s = ev5.findIndex((e) => e.type === 'step/start' && e.data.turn === 3)
+  ev5.splice(i3s + 1, 0, { seq: 0, type: 'system/message', time: tagT + 5000, data: { turn: 3, step: 1, message: { role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '系统更新' }] } }, surfaceOp: 'append' })
+  ev5.forEach((e, i) => { e.seq = i })
+  const hIdx5 = ev5.findIndex((e) => e.type === 'request/header')
+  for (const e of ev5) if (e.type === 'developer/message' && e.data && typeof e.data.headerSeq === 'number') e.data.headerSeq = hIdx5
+  const logPath5 = path.join(thinLogDir5, 'session.v4.jsonl.zstd')
+  writeZstdLog(logPath5, { ...thinHeader, id: 'session-thin5' }, ev5)
+  const tr5 = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin5', activeSids: [] })
+  ok('ctx_thin: 缺受保护头时复制前缀最后一条 system/message 作为头（carriedSystemHead）', tr5.ok && tr5.changed && tr5.carriedSystemHead === true && tr5.droppedSystemMessages === 0)
+  const nl5 = readZstdLog(logPath5)
+  const head5 = nl5.events.find((e) => e.type === 'system/message')
+  ok('ctx_thin: 受保护头在保留区第一个 step 开头（surfaceOp append、turn/step 对齐、内容来自前缀）', !!head5 && head5.seq === 5 && head5.surfaceOp === 'append' && head5.data.turn === 1 && head5.data.step === 1 && head5.data.message.content[0].text === '原始系统提示头' && nl5.events[4].type === 'step/start' && nl5.events[6].type === 'user/message')
+  ok('ctx_thin: 有受保护头后保留区的 system/message 不再被删', nl5.events.filter((e) => e.type === 'system/message').length === 2 && nl5.events.some((e) => e.type === 'system/message' && e.data.message.content[0].text === '系统更新'))
 
-  // 21. 关 DSH 时自动瘦身（auto-thin.mjs）：等父进程退出后对达标会话自动 ctxThin
+  // 21. DSH 退出后瘦身指定会话的一次性脚本（thin-on-exit.mjs）：两个参数 <sid> <是否拉起DSH>
   {
-    const autoCfgPath = path.join(thinDir, 'config.json')
-    const autoConfig = (at) => { fs.writeFileSync(autoCfgPath, JSON.stringify({ sessionsRoot: thinSessions, autoThin: at })) }
-    const noWait = { isAlive: () => false, sleep: async () => {} }
+    const xtCfgPath = path.join(thinDir, 'xt-config.json')
+    fs.writeFileSync(xtCfgPath, JSON.stringify({ sessionsRoot: thinSessions }))
     const smapPath = path.join(thinState, 'sessions.json')
     const smap = JSON.parse(fs.readFileSync(smapPath, 'utf8'))
-    smap['session-thin5'] = { title: '瘦身会话5', cwd: thinWd }
-    smap['session-thin6'] = { title: '瘦身会话6', cwd: thinWd }
+    smap['session-thin7'] = { title: '瘦身会话7', cwd: thinWd }
+    smap['session-thin8'] = { title: '瘦身会话8', cwd: thinWd }
     fs.writeFileSync(smapPath, JSON.stringify(smap))
-    const thinLogDir5 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin5'); fs.mkdirSync(thinLogDir5, { recursive: true })
-    ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin5', baseText: thinBase, marker: thinMarker })
-    saveTagState(thinState, 'session-thin5', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
-    const logPath5 = path.join(thinLogDir5, 'session.v4.jsonl.zstd')
-    writeZstdLog(logPath5, { ...thinHeader, id: 'session-thin5' }, mkLog(false))
-    const before5 = fs.statSync(logPath5).size
-    // 没有 base 的会话：瘦身应记失败，不影响其它会话
-    const thinLogDir6 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin6'); fs.mkdirSync(thinLogDir6, { recursive: true })
-    writeZstdLog(path.join(thinLogDir6, 'session.v4.jsonl.zstd'), { ...thinHeader, id: 'session-thin6' }, mkLog(false))
+    for (const sid of ['session-thin7', 'session-thin8']) {
+      const dir = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', sid); fs.mkdirSync(dir, { recursive: true })
+      ctxInit({ config: thinCfg, stateDir: thinState, sid, baseText: thinBase, marker: thinMarker })
+      saveTagState(thinState, sid, { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+      writeZstdLog(path.join(dir, 'session.v4.jsonl.zstd'), { ...thinHeader, id: sid }, mkLog(false))
+    }
+    const log7 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin7', 'session.v4.jsonl.zstd')
+    const log8 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin8', 'session.v4.jsonl.zstd')
+    const before7 = fs.statSync(log7).size, before8 = fs.statSync(log8).size
+    const errOf = (fn) => { try { fn(); return '' } catch (e) { return String((e && e.message) || e) } }
 
-    autoConfig({ enabled: false })
-    let ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
-    ok('auto-thin: enabled=false 时跳过不瘦身', ar.ok === false && ar.reason === 'disabled' && ar.results.length === 0 && fs.statSync(logPath5).size === before5)
+    ok('thin-on-exit: 缺 sid / sid 格式不对 / 第二个参数非法 / 多余参数都报错', /用法/.test(errOf(() => parseArgs([]))) && /格式不对/.test(errOf(() => parseArgs(['abc', 'true']))) && /只能是/.test(errOf(() => parseArgs(['session-x', 'maybe']))) && /只接受两个参数/.test(errOf(() => parseArgs(['session-x', 'true', 'extra']))))
+    ok('thin-on-exit: 参数解析为 sid + pullUp（第二个参数缺省 false）', parseArgs(['session-x']).pullUp === false && parseArgs(['session-x', 'true']).pullUp === true && parseArgs(['session-x', 'FALSE']).pullUp === false)
 
-    autoConfig({ enabled: true, minBytes: 0 })
-    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
-    const r5 = ar.results.find((r) => r.sid === 'session-thin5')
-    ok('auto-thin: 父进程退出后对达标会话自动瘦身', ar.ok === true && !!r5 && r5.ok === true && r5.changed === true && r5.beforeBytes === before5 && r5.afterBytes < before5 && fs.statSync(logPath5).size === r5.afterBytes && !!r5.backupPath && fs.existsSync(r5.backupPath))
-    ok('auto-thin: 无 base 的会话失败不影响其它会话', ar.failed >= 1 && ar.results.some((r) => r.sid === 'session-thin6' && r.ok === false && /还没有 base/.test(r.error || '')))
-    const autoLog = fs.readFileSync(path.join(thinState, 'auto-thin.log'), 'utf8')
-    ok('auto-thin: 写 auto-thin.log（启动/逐个结果/done 汇总）', autoLog.includes('[auto-thin] started') && autoLog.includes('session-thin5 thinned') && autoLog.includes('[auto-thin] done:'))
-    ok('auto-thin: 结束后锁文件已清理', !fs.existsSync(path.join(thinState, 'auto-thin.lock')))
+    let killed = 0, started = 0, startedExe = ''
+    const deps1 = { sleep: async () => {}, settleMs: 0, findDsh: async () => ({ pid: 4242, exePath: 'E:\\fake\\DSH NEXT.exe' }), killDsh: async () => { killed++ }, dshAlive: async () => false, startDsh: async (exe) => { started++; startedExe = exe }, thin: (a) => ctxThin(a) }
+    const xr1 = await runThinOnExit({ sid: 'session-thin7', pullUp: false, configPath: xtCfgPath, delayMs: 0, deps: deps1 })
+    ok('thin-on-exit: 杀 DSH 后只瘦指定 sid（其它会话不动），默认不拉起 DSH', xr1.ok === true && killed === 1 && started === 0 && xr1.killed === true && xr1.startedDsh === false && xr1.thin && xr1.thin.changed === true && xr1.thin.beforeBytes === before7 && xr1.thin.afterBytes < before7 && fs.statSync(log7).size === xr1.thin.afterBytes && fs.statSync(log8).size === before8)
+    ok('thin-on-exit: 备份原日志、写 thin-on-exit.log', !!xr1.thin.backupPath && fs.existsSync(xr1.thin.backupPath) && fs.readFileSync(path.join(thinState, 'thin-on-exit.log'), 'utf8').includes('thinned session-thin7'))
 
-    autoConfig({ enabled: true, minBytes: 1e9 })
-    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
-    ok('auto-thin: 日志小于 minBytes 的会话跳过', ar.ok === true && ar.results.some((r) => r.sid === 'session-thin5' && r.skipped === true && r.reason === 'below-min-bytes'))
+    const deps2 = { sleep: async () => {}, settleMs: 0, findDsh: async () => ({ pid: 4242, exePath: 'E:\\fake\\DSH NEXT.exe' }), killDsh: async () => { killed++ }, dshAlive: async () => false, startDsh: async (exe) => { started++; startedExe = exe }, thin: (a) => ctxThin(a) }
+    const xr2 = await runThinOnExit({ sid: 'session-thin8', pullUp: true, configPath: xtCfgPath, delayMs: 0, deps: deps2 })
+    ok('thin-on-exit: pullUp=true 时瘦身后用原 DSH exe 路径拉起 DSH', xr2.ok === true && xr2.startedDsh === true && started === 1 && startedExe === 'E:\\fake\\DSH NEXT.exe' && xr2.thin && xr2.thin.changed === true)
 
-    autoConfig({ enabled: true, minBytes: 0, sids: ['session-thin5', 'session-nope'] })
-    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
-    ok('auto-thin: autoThin.sids 非空时只处理指定会话', ar.ok === true && ar.results.length === 2 && ar.results.some((r) => r.sid === 'session-thin5') && ar.results.some((r) => r.sid === 'session-nope' && r.reason === 'no-log') && !ar.results.some((r) => r.sid === 'session-thin2' || r.sid === 'session-thin6'))
-
-    autoConfig({ enabled: true, minBytes: 0 })
-    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 0, deps: { isAlive: () => true, sleep: async () => {} } })
-    ok('auto-thin: 父进程在 waitMs 内没退出就放弃', ar.ok === false && ar.reason === 'timeout' && !fs.existsSync(path.join(thinState, 'auto-thin.lock')))
-
-    fs.writeFileSync(path.join(thinState, 'auto-thin.lock'), JSON.stringify({ pid: (process.ppid || 12345) }))
-    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 1000, settleMs: 0, deps: { isAlive: () => true, sleep: async () => {} } })
-    fs.rmSync(path.join(thinState, 'auto-thin.lock'), { force: true })
-    ok('auto-thin: 已有等待中的实例时跳过（锁）', ar.ok === false && ar.reason === 'already-running')
+    let killed3 = 0
+    const deps3 = { sleep: async () => {}, settleMs: 0, findDsh: async () => null, killDsh: async () => { killed3++ }, dshAlive: async () => false, startDsh: async () => { started++ }, thin: (a) => ctxThin(a) }
+    const xr3 = await runThinOnExit({ sid: 'session-nope', pullUp: false, configPath: xtCfgPath, delayMs: 0, deps: deps3 })
+    ok('thin-on-exit: DSH 未运行时不杀进程直接瘦身，瘦身失败记错误不抛', killed3 === 0 && xr3.ok === false && typeof xr3.error === 'string' && xr3.error.length > 0)
+    const wcmd = buildWorkerCommandLine({ nodePath: 'E:\\node\\node.exe', sid: 'session-x', pullUp: true, configPath: 'E:\\cfg\\config.json', dshHome: 'E:\\rpg\\dsh\\dsh-home' })
+    const wcmdNoHome = buildWorkerCommandLine({ nodePath: 'E:\\node\\node.exe', sid: 'session-y', pullUp: false, configPath: 'E:\\cfg\\config.json' })
+    ok('thin-on-exit: worker 命令行带引号、参数顺序正确、DSH_HOME 随参数传入（CIM 创建不继承用户环境）', /^"E:\\node\\node\.exe" ".+thin-on-exit\.mjs" --worker session-x true "E:\\cfg\\config\.json" "E:\\rpg\\dsh\\dsh-home"$/.test(wcmd) && wcmdNoHome === '"E:\\node\\node.exe" "' + wcmd.split('"')[3] + '" --worker session-y false "E:\\cfg\\config.json"')
+    fs.rmSync(xtCfgPath, { force: true })
   }
 }
 
@@ -647,6 +671,11 @@ const nudgeWarn = decideNudge({ config: { ...cfgN, configError: lcfg.configError
 ok('nudge: 配置解析失败在提醒里提示', nudgeWarn.nudge === true && nudgeWarn.text.includes('[配置警告]') && nudgeWarn.text.includes('解析失败'))
 const procWarn = ctxProcess({ config: { ...pcfgO, configError: lcfg.configError }, stateDir: pstate, sid: 'session-p' })
 ok('ctx_process: 返回 configError', procWarn.configError === lcfg.configError)
+// 16b. 配置支持 // 与 /* */ 注释和 BOM 头（字段说明直接写在 config.json 里）
+const commentsCfg = path.join(cdir, 'comments.json')
+fs.writeFileSync(commentsCfg, '\uFEFF{\n  // 行注释\n  /* 块注释 */\n  "replace": { "enabled": false }, // 行尾注释\n  "nudgeText": "a//b 不是注释 /* 也不是 */"\n}\n')
+lcfg = loadConfig(commentsCfg)
+ok('config: 支持 // 与 /* */ 注释和 BOM 头（字符串里的 // 不误剥）', !lcfg.configError && lcfg.replace.enabled === false && lcfg.nudgeText === 'a//b 不是注释 /* 也不是 */')
 
 // 17. ctx_toggle 禁用/启用
 const tgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-toggle-'))

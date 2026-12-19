@@ -37,4 +37,4 @@ marker 由代理每轮注入标签、`ctx_process` 返回，不再由模型挑�
 
 ## append.mjs（ctx_append）
 
-按 marker 区间从会话日志取原文，按段头直接追加进 base：旧 marker 那条消息（含）到新 marker 那条之前（不含）。只取 `user/message`（source.kind 为 user / plugin:dsh-talk / plugin:dsh-onebot）的 text 块和 `assistant/message` 的回复正文；按块跳过 `<system-reminder>` 注入；清掉 `<ctxmark …>` 标签；跳过工具输出、空消息。段头 `--- [seqN] role (时间) ---`。不改 meta/marker（追加后由模型删改判断，再调 `ctx_incr` 提交）。marker 定位复用 `src/extend/thin.mjs` 的 `locateMarker`（读 `state/tags/<sid>.json` 的分配时间，在日志里找 ±5 秒内的事件，找不到 entry 用标签的时分秒推日期）。只支持已有 base 的会话、v4 会话日志（Node 24 内置 zstd）。
+按 marker 区间从会话日志取原文，按段头直接追加进 base：旧 marker 那条消息（含）到新 marker 那条之前（不含）。只取 `user/message`（source.kind 为 user / plugin:dsh-talk / plugin:dsh-onebot）的 text 块和 `assistant/message` 的回复正文；按块跳过 `<system-reminder>` 注入；清掉 `<ctxmark …>` 标签；跳过工具输出、空消息。段头 `--- [seqN] role (时间) ---`。不改 meta/marker（追加后由模型删改判断，再调 `ctx_incr` 提交）。marker 定位复用 `src/extend/thin.mjs` 的 `locateMarker`（marker 是 ctxmark 标签时读 `state/tags/<sid>.json` 的分配时间，在日志里找 ±120 秒内的事件，找不到 entry 用标签的时分秒推日期；marker 是原文片段时按原文在 user/message 文本里找）。只支持已有 base 的会话、v4 会话日志（Node 24 内置 zstd）。

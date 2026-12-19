@@ -56,7 +56,7 @@
 - `tagMessages(messages, tagState, { alloc, start, now })`：只给 `role === 'user'` 的消息打标签（assistant 不加，防止模型把标签抄进回复）。`alloc=true` 时给 `start` 起没标签的消息分配时间+序号；`alloc=false` 只注入已有标签（搜索 marker 用，不改状态）。返回 `{ tagged, order }`。
 - `injectTag(message, tag)`：把标签前置到消息文本最前面（字符串 content 直接前置；块数组前置到第一个 text 块；含 tool_result 但没有文本块的 user 消息在末尾补一个 text 块放标签）；不修改原消息对象。
 - 标签状态：`state/tags/<sid>.json`（`next`、`entries`、`order`），由 `loadTagState` / `saveTagState` 读写（`tagStatePath` 定义路径）。同一条消息每轮注入同一串标签，所以选它当 marker 下一轮仍然命中。
-- `latestTagOf(state, order)` / `newestTag(stateDir, sid)`：取最新标签，供 ctx_process（newMarker）、ctx_move、ctx_thin 使用。
+- `latestTagOf(state, order)` / `newestTag(stateDir, sid)`：取最新标签，供 ctx_process（newMarker）、ctx_append、ctx_move 使用；优先取文本类用户消息的标签（`kind !== 'tool_result'`）——工具轮里 tool_result 消息的标签不是新消息、不能当 marker；只有全是 tool_result 标签时才退回取任意最新。
 - 调用点：`src/proxy/proxy.mjs`——先 `alloc:false` 注入已有标签找旧 marker（L125）；命中后从命中位置 `start=hit` 给保留区消息分配标签（L130）；没有 base（初次）时给全部 user 消息分配标签（L160）。被 base 覆盖掉的旧消息不再带标签。
 
 ## title-fallback.mjs（会话标题取不到时的回退）

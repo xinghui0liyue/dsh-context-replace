@@ -1,23 +1,39 @@
 {
-  "proxy": { "enabled": true, "port": 18900, "upstream": "https://api.deepseek.com/anthropic", "providerLoadMode": "llm-deepseek", "providerFallback": false },
-  "replace": { "enabled": true, "passThroughOnError": false },
-  "autoBackup": true,
-  "autoBackupKeep": 3,
-  "autoThin": { "enabled": true, "minBytes": 1048576, "sids": [] },
-  "baseDir": "",
-  "filenameWithSessionName": true,
-  "extendMatch": false,
-  "tokenMonitor": true,
-  "nudge": true,
-  "rulesFile": "",
-  "rulesApplyMode": "inject",
-  "processRule": "neutral",
-  "globalSettingsFiles": ["$DSH_HOME/AGENTS.md"],
-  "nudgeGrowthThreshold": 50000,
-  "nudgeCooldownMin": 30,
-  "nudgeText": "",
-  "nudgeTextNoBase": "",
-  "sessionsRoot": "",
-  "stateDir": "",
-  "watchdog": { "enabled": true, "intervalMs": 3000, "failThreshold": 2 }
+  // 配置文件：$DSH_HOME\context-replace\config.json（UTF-8；支持 // 与 /* */ 注释，BOM 可忽略）
+  // 只写要改的字段也行，缺的字段用内置默认值。改完热读（下一轮请求生效），只有 proxy.enabled 改了要重启 DSH。
+  // 字段详细说明见 src/config/README.md。
+
+  "proxy": {
+    "enabled": true,                                    // 全项目加载开关：false=彻底停用（插件不拉起代理），改它要重启 DSH
+    "port": 18900,                                      // 代理监听端口（本机回环）；被别的程序占用时会自动换空闲端口，并把 llm provider 的运行时 baseURL 跟过去
+    "upstream": "https://api.deepseek.com/anthropic",   // 上游模型接口地址
+    "providerLoadMode": "llm-deepseek",                 // 端口变化后要同步运行时 baseURL 的 llm provider：llm-deepseek / auto / 具体条目 id 或包名（如 llm-pi-ai）
+    "providerFallback": false                           // 上面的链路失败时，是否依次尝试其它 llm-* 链路并在日志写 warn
+  },
+  "replace": {
+    "enabled": true,                                    // 上下文替换开关（热改）：false=代理常驻纯透传，不替换、不提醒、不监控
+    "passThroughOnError": false                         // 有 base 但替换失败（找不到 marker、base/meta 损坏）时：false=本轮直接报错；true=静默透传全量上下文（可能上下文爆掉，非排障不建议）
+  },
+  "autoBackup": true,                                   // ctx_init / ctx_incr 提交前自动把旧 base/meta 备份到 baseDir 同目录（原文件名_YYYYMMDD-HHMM.md）
+  "autoBackupKeep": 3,                                  // 每个会话只保留最新 N 份自动备份（.md 与 .meta.json 成对删）；0=不自动删
+  "baseDir": "",                                        // base/meta 存放目录；空=会话工作空间下 dsh-context-replace_memory/；非空则所有会话共用该目录
+  "filenameWithSessionName": true,                      // base 文件名带会话名（方便找文件）；经常改标题或标题不稳定可改 false
+  "extendMatch": false,                                 // 扩展匹配：按 sid 后缀找回旧名 base（找到后落盘改名并提醒）
+  "tokenMonitor": true,                                 // 增量 token 监控；false=不提醒（重开后从重开后第一次请求的 usage 重新起算）
+  "nudge": true,                                        // 增量提醒开关
+  "rulesFile": "",                                      // 自定义规则文件路径；非空时 processRule 无效，整份按该文件；模板见 docs/RULES-REFERENCE.md
+  "rulesApplyMode": "inject",                           // 规则生效方式：inject=每次提醒和 ctx_process 都带规则；once=规则只随初次全量写进 base（从 inject 改 once 要先把规则补进已有 base）；custom=自行决定
+  "processRule": "neutral",                             // 默认处理档位：aggressive 激进 / neutral 中立 / conservative 保守
+  "globalSettingsFiles": ["$DSH_HOME/AGENTS.md"],       // 全局设置文件（数组，按顺序读全文，包成 system-reminder 放在 base 前面）
+  "nudgeGrowthThreshold": 50000,                        // 增量提醒阈值（token，按数字配）
+  "nudgeCooldownMin": 30,                               // 处理后的冷却时间（分钟，按 base 修改时间算）
+  "nudgeText": "",                                      // 自定义增量提醒文案；空=内置（末尾会自动带备份目录说明）
+  "nudgeTextNoBase": "",                                // 自定义初次全量提醒文案；空=内置
+  "sessionsRoot": "",                                   // DSH 会话日志根目录；空=$DSH_HOME/sessions
+  "stateDir": "",                                       // state 目录；空=配置文件同目录的 state/
+  "watchdog": {
+    "enabled": true,                                    // 代理守护进程（watchdog）开关
+    "intervalMs": 3000,                                 // 健康检查间隔（毫秒）
+    "failThreshold": 2                                  // 连续失败多少次才重新拉起代理
+  }
 }

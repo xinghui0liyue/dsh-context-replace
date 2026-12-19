@@ -96,8 +96,14 @@ export function tagMessages(messages, tagState, { alloc = false, start = 0, now 
   return { tagged, order }
 }
 
+// 最新标签：优先取「文本类」用户消息的标签（ctx_process / ctx_append / ctx_move 用它当最新 marker，
+// 工具轮里的 tool_result 消息不是新消息，不能当 marker）；只有全是 tool_result 标签时才退回取任意最新。
 export function latestTagOf(state, order) {
   const ord = order || state.order || []
+  for (let i = ord.length - 1; i >= 0; i--) {
+    const e = state.entries && state.entries[ord[i]]
+    if (e && e.tag && e.kind !== 'tool_result') return e.tag
+  }
   for (let i = ord.length - 1; i >= 0; i--) {
     const e = state.entries && state.entries[ord[i]]
     if (e && e.tag) return e.tag

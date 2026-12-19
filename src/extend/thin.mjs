@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { resolveFiles, readMeta, stampLocal } from '../replace/files.mjs'
-import { loadTagState } from '../replace/tags.mjs'
+import { resolveFiles, readMeta, readBase, writeTextAtomic, stampLocal } from '../replace/files.mjs'
+import { loadTagState, saveTagState } from '../replace/tags.mjs'
 
 // zstd 会话日志瘦身（ctx_thin）：
 // 清理目标会话 zstd 日志「开头到该会话 base marker 之间」已经被 base 覆盖的内容。
@@ -101,6 +101,71 @@ function parseTagParts(marker) {
   return m ? { hms: m[1], num: m[2] } : null
 }
 
+// user/message 事件里的文本（data.content 文本块拼接）
+function eventText(e) {
+  const c = e && e.data && e.data.content
+  if (typeof c === 'string') return c
+  if (!Array.isArray(c)) return ''
+  return c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+}
+
+// meta.marker 是原文片段（瘦身重写后）时，按原文在 user 消息里找它所在的那条事件
+function locateOriginalMarker(events, marker) {
+  const find = (pred) => {
+    for (const e of events) {
+      if (!e || e.type !== 'user/message' || !pred(e)) continue
+      if (eventText(e).includes(marker)) return e.seq
+    }
+    return -1
+  }
+  let seq = find((e) => REAL_USER_KINDS.has(String(((e.data || {}).source || {}).kind || '')))
+  if (seq < 0) seq = find(() => true)
+  return seq
+}
+
+// 瘦身后给 meta 挑一条新的 marker：保留区「第一条真实用户消息」的原文片段。
+// 为什么不沿用 ctxmark 标签：tags 分配表是按「消息在请求 messages 里的下标」存的，瘦身重编号后旧下标全对不上，
+// 旧标签再也不会被注入 → 代理 anchor-not-found（2026-12-19 主会话实测）。原文片段不依赖下标。
+// 条件：20–60 字（码点）、原文的连续子串（不归一化）、保留区里只出现一次（user/assistant 文本都算）、不在 base 里。
+// 取保留区第一条真实用户消息是因为它就在保留区开头的 turn 里：之后再调 ctx_thin 也是 already-thin，不会误删保留区内容。
+export function pickOriginalMarker(newEvents, baseText) {
+  const baseStr = String(baseText || '')
+  const userTexts = []
+  const otherTexts = []
+  for (const e of newEvents) {
+    if (!e) continue
+    if (e.type === 'user/message') {
+      const t = eventText(e)
+      if (!t) continue
+      const kind = String(((e.data || {}).source || {}).kind || '')
+      if (REAL_USER_KINDS.has(kind) && t.trim()) userTexts.push(t)
+      else otherTexts.push(t)
+    } else if (e.type === 'assistant/message') {
+      const m = e.data && e.data.message
+      const c = m && m.content
+      if (typeof c === 'string') otherTexts.push(c)
+      else if (Array.isArray(c)) {
+        const t = c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+        if (t) otherTexts.push(t)
+      }
+    }
+  }
+  for (const t of userTexts) {
+    const chars = [...t]
+    if (chars.length < 20) continue
+    for (const len of [40, 60]) {
+      const frag = chars.slice(0, Math.min(len, chars.length)).join('')
+      const fl = [...frag].length
+      if (fl < 20 || fl > 60) continue
+      if (baseStr.includes(frag)) continue
+      if (otherTexts.some((x) => x.includes(frag))) continue
+      if (userTexts.filter((x) => x.includes(frag)).length !== 1) continue
+      return frag
+    }
+  }
+  return ''
+}
+
 // 用基 marker 在日志里找它对应的那条消息：tags state 里有 entry（t 是分配标签的本地时间，带日期和时区），
 // 找不到 entry 时从 marker 的 t（只有时分秒）结合日志末尾时间推日期。优先找真实用户类消息（user / dsh-talk / dsh-onebot），
 // 找不到再放宽到任意 user/message；kind=tool_result 的标签找 tool/result 事件。
@@ -120,7 +185,12 @@ export function locateMarker(events, marker, stateDir, sid) {
     kind = entry.kind === 'tool_result' ? 'tool_result' : 'text'
   } else {
     const p = parseTagParts(marker)
-    if (!p) throw new Error('marker 不是 dsh-context-replace 的 ctxmark 标签：' + String(marker))
+    if (!p) {
+      // 不是 ctxmark 标签：当原文片段找（瘦身后 meta.marker 被换成保留区第一条真实用户消息的原文片段）
+      const seq = locateOriginalMarker(events, String(marker || ''))
+      if (seq >= 0) return { seq, kind: 'text' }
+      throw new Error('marker 既不是 dsh-context-replace 的 ctxmark 标签，也找不到会话日志里的原文片段：' + String(marker))
+    }
     const last = events.length && typeof events[events.length - 1].time === 'number' ? events[events.length - 1].time : Date.now()
     const d = new Date(last)
     const [h, mi, s] = p.hms.split(':').map(Number)
@@ -147,7 +217,7 @@ export function locateMarker(events, marker, stateDir, sid) {
     best = pick((e) => e.type === 'user/message' && REAL_USER_KINDS.has(String(((e.data || {}).source || {}).kind || '')))
     if (!best) best = pick((e) => e.type === 'user/message')
   }
-  if (!best) throw new Error('无法在会话日志里定位 marker 对应的消息（' + marker + '）：日志里 5 秒内没有匹配的事件，可能日志已被改过或 marker 与这条会话不匹配')
+  if (!best) throw new Error('无法在会话日志里定位 marker 对应的消息（' + marker + '）：日志里 120 秒内没有匹配的事件，可能日志已被改过或 marker 与这条会话不匹配')
   return { seq: best.seq, kind }
 }
 
@@ -177,18 +247,26 @@ export function findSessionLog(sessionsRoot, sid) {
 // 重写保留区：seq 从 0 连续、turn 号从 1 连续，引用字段同步映射。
 // dropSeqs 是要删掉的旧事件（目前只有：保留区首表面不是 system/message 时，保留区里那些 system/message 更新）。
 // 任何引用指回被删前缀或指向被删事件都记进 errors（调用方直接报错、不写文件）。
-function rewriteEvents({ events, cut, T0, settingsSeqs, dropSeqs, carriedTitle }) {
+function rewriteEvents({ events, cut, T0, settingsSeqs, dropSeqs, carriedTitle, carriedSystemHead }) {
   const drop = dropSeqs || new Set()
   const keep = []
   const newEvents = []
   for (const s of settingsSeqs) { keep.push(s); newEvents.push(JSON.parse(JSON.stringify(events[s]))) }
   // carriedTitle：被清理前缀里最后一条 session/title（保留区没有更新的标题时），复制到新日志开头，messageSeqs 已清空。
   if (carriedTitle) { keep.push(null); newEvents.push(JSON.parse(JSON.stringify(carriedTitle))) }
+  let headInserted = !carriedSystemHead
   for (let i = cut; i < events.length; i++) {
     if (drop.has(i)) continue
     keep.push(i)
     newEvents.push(JSON.parse(JSON.stringify(events[i])))
+    // carriedSystemHead：受保护 system 头，插在保留区第一个 step/start 之后（第一个表面事件之前）。
+    if (!headInserted && events[i].type === 'step/start') {
+      keep.push(null)
+      newEvents.push(JSON.parse(JSON.stringify(carriedSystemHead)))
+      headInserted = true
+    }
   }
+  if (!headInserted) return { newEvents, errors: [{ seq: -1, type: 'internal', field: 'carriedSystemHead（保留区里没有 step/start，无法插入受保护 system 头）' }] }
   const oldToNew = new Map()
   keep.forEach((old, i) => { if (old !== null) oldToNew.set(old, i) })
   const mapSeq = (old) => (typeof old === 'number' && Number.isInteger(old) && old >= 0 && oldToNew.has(old)) ? oldToNew.get(old) : -1
@@ -397,6 +475,65 @@ function compressAll(headerLine, events) {
 // 供测试/外部使用：扫描帧边界。
 export function scanLogFrames(buffer) { return scanZstdFrames(buffer) }
 
+// 压缩写回：先在内存里验证字节可逐帧解压、事件数一致，再备份原日志、写回、回读校验（失败用备份还原）。
+function encodeAndWriteLog({ logPath, headerLine, newEvents, backupPath }) {
+  const out = compressAll(headerLine, newEvents)
+  const testScan = scanZstdFrames(out)
+  if (testScan.tornStart !== undefined) throw new Error('生成的日志结构不完整')
+  let decodedCount = 0
+  for (let i = 0; i < testScan.frames.length; i++) {
+    const txt = zlib.zstdDecompressSync(out.subarray(testScan.frames[i].start, testScan.frames[i].end)).toString('utf8')
+    if (i === 0) continue
+    for (const l of txt.split('\n')) if (l.trim()) decodedCount++
+  }
+  if (decodedCount !== newEvents.length) throw new Error('写出的日志事件数与预期不一致')
+  fs.copyFileSync(logPath, backupPath)
+  const tmp = logPath + '.thin-tmp-' + process.pid
+  try {
+    fs.writeFileSync(tmp, out)
+    try { fs.renameSync(tmp, logPath) } catch { fs.copyFileSync(tmp, logPath); fs.rmSync(tmp, { force: true }) }
+  } catch (e) {
+    try { fs.copyFileSync(backupPath, logPath) } catch {}
+    throw new Error('写入会话日志失败，已尝试用备份恢复：' + ((e && e.message) || e))
+  }
+  // 回读校验：确认替换后的文件可被本模块完整解压且 seq 连续
+  try {
+    const check = decompressLog(logPath)
+    if (check.events.length !== newEvents.length) throw new Error('回读事件数不一致')
+  } catch (e) {
+    try { fs.copyFileSync(backupPath, logPath) } catch {}
+    throw new Error('回读校验失败，已还原原日志：' + ((e && e.message) || e))
+  }
+  return { framesAfter: testScan.frames.length, afterBytes: out.length }
+}
+
+// 给「已被旧版瘦身、缺受保护 system 头」的日志补头（现场修复用；新版 ctxThin 已不会产出缺头的日志）。
+// 从 donor 日志（通常是该会话瘦身前的 _zstd_ 备份）里取最后一条 system/message，插到保留区第一个
+// step/start 之后，重排 seq 并同步引用。已有受保护头时返回 changed:false。不碰 base/meta/tags。
+export function insertProtectedHead({ logPath, donorLogPath, backupPath }) {
+  requireZstd()
+  const loaded = decompressLog(logPath)
+  const { headerLine, events } = loaded
+  const SURFACE = new Set(['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'])
+  const first = events.find((e) => SURFACE.has(e.type))
+  if (first && first.type === 'system/message' && first.surfaceOp === 'append') return { ok: true, changed: false, reason: 'has-head', logPath, events: events.length }
+  const donor = decompressLog(donorLogPath)
+  let sample = null
+  for (const e of donor.events) if (e.type === 'system/message') sample = e
+  if (!sample) throw new Error('donor 日志里没有 system/message，无法补受保护头')
+  const head = JSON.parse(JSON.stringify(sample))
+  if (head.data && typeof head.data === 'object') { head.data.turn = 1; head.data.step = 1 }
+  head.surfaceOp = 'append'
+  delete head.sourceEventSeqs
+  const { newEvents, errors } = rewriteEvents({ events, cut: 0, T0: 1, settingsSeqs: [], dropSeqs: new Set(), carriedTitle: null, carriedSystemHead: head })
+  if (errors.length) throw new Error('补受保护头时引用映射出错：' + JSON.stringify(errors.slice(0, 6)))
+  const vErrs = validateThin(newEvents)
+  if (vErrs.length) throw new Error('补受保护头后的日志关系校验未通过：' + vErrs.slice(0, 6).join('；'))
+  const bp = backupPath || (path.dirname(logPath) + path.sep + path.basename(logPath).replace(/\.zstd$/, '') + '_headfix_' + stampLocal() + '.zstd')
+  const { framesAfter, afterBytes } = encodeAndWriteLog({ logPath, headerLine, newEvents, backupPath: bp })
+  return { ok: true, changed: true, logPath, backupPath: bp, beforeEvents: events.length, afterEvents: newEvents.length, framesAfter, afterBytes, insertedAt: newEvents.findIndex((e) => e.type === 'system/message') }
+}
+
 export function ctxThin({ config, stateDir, sessionsRoot, sid, activeSids }) {
   requireZstd()
   const id = String(sid || '').trim()
@@ -424,7 +561,9 @@ export function ctxThin({ config, stateDir, sessionsRoot, sid, activeSids }) {
   // invalid persisted inbox splice（2026-12-19 测试鱼02 实测暴露）。
   let cut = ts
   while (cut > 0 && events[cut - 1].type === 'agent/inbox/spliced') cut--
-  const onlySettingsBeforeCut = events.slice(0, cut).every((e) => SETTING_TYPES.has(e.type))
+  // 只有设置事件和会话标题（carriedTitle 会原样带过去）才算「没有可清理的内容」；
+  // 漏掉 session/title 时，瘦身后带标题的会话再调一次会误判成有东西可清（2026-12-19 实测）。
+  const onlySettingsBeforeCut = events.slice(0, cut).every((e) => SETTING_TYPES.has(e.type) || e.type === 'session/title')
   if (cut === 0 || onlySettingsBeforeCut) return { ok: true, changed: false, sid: id, logPath, reason: 'already-thin', message: 'marker 所在 turn 之前只有会话设置事件（或没有内容），没有可清理的内容' }
   for (let i = ts + 1; i <= loc.seq; i++) {
     if (events[i].type === 'turn/end') throw new Error('marker 所在消息不处于一个进行中的 turn（中间遇到 turn/end），暂不支持该情况')
@@ -434,17 +573,29 @@ export function ctxThin({ config, stateDir, sessionsRoot, sid, activeSids }) {
   const settingsSeqs = []
   for (let i = 0; i < cut; i++) if (SETTING_TYPES.has(events[i].type)) settingsSeqs.push(i)
 
-  // 表面合法性：DSH 要求 system/message 只能出现在「受保护的首个表面节点」之后。
-  // 裁剪后原 system prompt 头（开头那个 system/message）已被删，如果保留区首个表面事件不是 system/message，
-  // 保留区里的 system/message（如 hippocampus-self 的 system-prompt 更新）就失去了受保护头 → 必须删掉；
-  // 删掉后被引用会在 rewriteEvents 里报错、不写文件。
+  // 表面合法性：DSH 要求 system/message 只能出现在「受保护的首个表面节点」之后（头须是表面上第一个 system/message）。
+  // 裁剪后原 system prompt 头（开头那个 system/message）已被删。如果保留区首个表面事件不是 system/message，
+  // 就从被清理前缀里复制最后一条 system/message（当时的 system prompt 快照/更新）作为受保护头，插到保留区
+  // 第一个 step 开头。2026-12-19 实测：不带头时，瘦身后 DSH 再写一条 system/message（重启 / system prompt 更新）
+  // 就校验失败，会话打不开（「system/message requires a protected first surface head」）。
+  // 前缀里一条 system/message 都没有时才退回旧做法：删掉保留区的 system/message。
   const SURFACE_TYPES = new Set(['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'])
   let firstSurface = null
   for (let i = cut; i < events.length; i++) if (SURFACE_TYPES.has(events[i].type)) { firstSurface = events[i]; break }
   const hasProtectedHead = !!firstSurface && firstSurface.type === 'system/message' && firstSurface.surfaceOp === 'append'
+  let carriedSystemHead = null
   const dropSeqs = new Set()
   if (!hasProtectedHead) {
-    for (let i = cut; i < events.length; i++) if (events[i].type === 'system/message') dropSeqs.add(i)
+    let lastSys = -1
+    for (let i = 0; i < cut; i++) if (events[i].type === 'system/message') lastSys = i
+    if (lastSys >= 0) {
+      carriedSystemHead = JSON.parse(JSON.stringify(events[lastSys]))
+      if (carriedSystemHead.data && typeof carriedSystemHead.data === 'object') { carriedSystemHead.data.turn = T0; carriedSystemHead.data.step = 1 }
+      carriedSystemHead.surfaceOp = 'append'
+      delete carriedSystemHead.sourceEventSeqs
+    } else {
+      for (let i = cut; i < events.length; i++) if (events[i].type === 'system/message') dropSeqs.add(i)
+    }
   }
   // 会话标题（session/title）：DSH 取日志里最后一条 session/title 作为标题（findLast）。
   // 如果最后一条标题落在被清理前缀里、且保留区没有新的标题，就把它复制到新日志开头（会话设置之后），
@@ -456,55 +607,51 @@ export function ctxThin({ config, stateDir, sessionsRoot, sid, activeSids }) {
     carriedTitle = JSON.parse(JSON.stringify(events[lastTitleSeq]))
     if (carriedTitle.data && typeof carriedTitle.data === 'object') carriedTitle.data.messageSeqs = []
   }
-  const { newEvents, errors } = rewriteEvents({ events, cut, T0, settingsSeqs, dropSeqs, carriedTitle })
+  const { newEvents, errors } = rewriteEvents({ events, cut, T0, settingsSeqs, dropSeqs, carriedTitle, carriedSystemHead })
   if (errors.length) throw new Error('保留区有引用指向被清理前缀或要删除的事件，无法自动瘦身：' + JSON.stringify(errors.slice(0, 6)))
   const vErrs = validateThin(newEvents)
   if (vErrs.length) throw new Error('瘦身后的日志关系校验未通过：' + vErrs.slice(0, 6).join('；'))
 
-  const out = compressAll(headerLine, newEvents)
-  // 先在内存里验证写出的字节可逐帧解压、事件数与 seq 正确
-  const testScan = scanZstdFrames(out)
-  if (testScan.tornStart !== undefined) throw new Error('生成的日志结构不完整')
-  let decodedCount = 0
-  for (let i = 0; i < testScan.frames.length; i++) {
-    const txt = zlib.zstdDecompressSync(out.subarray(testScan.frames[i].start, testScan.frames[i].end)).toString('utf8')
-    if (i === 0) continue
-    for (const l of txt.split('\n')) if (l.trim()) decodedCount++
-  }
-  if (decodedCount !== newEvents.length) throw new Error('写出的日志事件数与预期不一致')
-
   const stamp = stampLocal()
   const backupPath = path.join(path.dirname(files.basePath), path.basename(files.basePath, '.md') + '_zstd_' + stamp + '.zstd')
-  fs.copyFileSync(logPath, backupPath)
-  const tmp = logPath + '.thin-tmp-' + process.pid
-  try {
-    fs.writeFileSync(tmp, out)
-    try { fs.renameSync(tmp, logPath) } catch { fs.copyFileSync(tmp, logPath); fs.rmSync(tmp, { force: true }) }
-  } catch (e) {
-    try { fs.copyFileSync(backupPath, logPath) } catch {}
-    throw new Error('写入会话日志失败，已尝试用备份恢复：' + ((e && e.message) || e))
-  }
-  // 回读校验：确认替换后的文件可被本模块完整解压且 seq 连续
-  try {
-    const check = decompressLog(logPath)
-    if (check.events.length !== newEvents.length) throw new Error('回读事件数不一致')
-  } catch (e) {
-    try { fs.copyFileSync(backupPath, logPath) } catch {}
-    throw new Error('回读校验失败，已还原原日志：' + ((e && e.message) || e))
-  }
+  const { framesAfter, afterBytes } = encodeAndWriteLog({ logPath, headerLine, newEvents, backupPath })
 
   const beforeBytes = fs.statSync(backupPath).size
-  const afterBytes = out.length
   const turnStarts = newEvents.filter((e) => e.type === 'turn/start').length
+  // 瘦身重排了日志、请求里的消息下标也全变了：
+  // 1) tags 分配表按「消息下标」存标签 → 重置（next 保留，标签序号不回落）；
+  // 2) meta.marker 原先是 ctxmark 标签（靠旧下标注入），之后再也不会出现 → 换成保留区第一条真实用户消息的原文片段。
+  // base 未动，不用重新处理上下文。2026-12-19 实测：不做这两步主会话瘦身后一直 anchor-not-found。
+  let newMarker = ''
+  let markerReset = false
+  let resetWarning = ''
+  try {
+    newMarker = pickOriginalMarker(newEvents, readBase(files.basePath) || '')
+    if (newMarker) {
+      writeTextAtomic(files.metaPath, JSON.stringify({ ...meta, marker: newMarker, updatedAt: new Date().toISOString() }, null, 2))
+      const st = loadTagState(stateDir, id)
+      saveTagState(stateDir, id, { next: st.next, entries: {}, order: [] })
+      markerReset = true
+    } else {
+      resetWarning = '找不到可用的原文片段 marker（保留区真实用户消息文本都短于 20 字，或片段在 base 里出现过），meta.marker 与 tags 分配表未改'
+    }
+  } catch (e) {
+    resetWarning = '重置 marker/tag 分配表失败：' + ((e && e.message) || e)
+  }
   return {
     ok: true, changed: true, sid: id, logPath, backupPath,
     beforeBytes, afterBytes, framesBefore: loaded.frameCount,
-    framesAfter: testScan.frames.length, beforeEvents: events.length,
+    framesAfter, beforeEvents: events.length,
     afterEvents: newEvents.length, removedEvents: events.length - newEvents.length,
     markerSeq: loc.seq, cutSeq: cut, keptFromTurn: T0, settingsKept: settingsSeqs.length,
     droppedSystemMessages: dropSeqs.size,
+    carriedSystemHead: !!carriedSystemHead,
     keptTitle: carriedTitle ? carriedTitle.data.title : null,
     keptTurns: turnStarts,
-    hint: '保留区从包含 marker 的那一轮 turn 开始（整轮保留）；被清理的旧日志已备份到 baseDir；base/meta 未动，不用重新处理上下文。用目标会话下次打开后的历史/继续对话来验证是否正常。',
+    previousMarker: meta.marker,
+    newMarker: newMarker || null,
+    markerReset,
+    warning: resetWarning || undefined,
+    hint: '保留区从包含 marker 的那一轮 turn 开始（整轮保留）；被清理的旧日志已备份到 baseDir；base 未动，不用重新处理上下文；meta.marker 已换成保留区第一条真实用户消息的原文片段，该会话 tags 分配表已重置，下一轮请求起直接生效。用目标会话下次打开后的历史/继续对话来验证是否正常。',
   }
 }

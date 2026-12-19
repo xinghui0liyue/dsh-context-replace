@@ -2,7 +2,7 @@
 
 存放与上下文替换相关的拓展功能：
 
-文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`auto-thin.mjs`（关 DSH 时自动瘦身钩子，见下文「关 DSH 时自动瘦身」）。
+文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`thin-on-exit.mjs`（DSH 退出后瘦身指定会话的一次性脚本，见下文「DSH 退出后瘦身指定会话」）。
 
 ## 会话搬家（move.mjs，2026-12-19 已做）
 
@@ -26,12 +26,13 @@
 
 ### 做法
 
-1. 用目标会话 base/meta 里的 `meta.marker`：在 `state\tags\<sid>.json` 找该标签的分配时间（找不到 entry 就按标签里的时分秒 + 日志末尾时间推日期），在日志里找该时间 5 秒内的真实用户类 user/message（`source.kind` 为 user / plugin:dsh-talk / plugin:dsh-onebot；`tool_result` 标签找 tool/result 事件）作为 marker 消息。
+1. 用目标会话 base/meta 里的 `meta.marker`：若它是 ctxmark 标签，在 `state\tags\<sid>.json` 找该标签的分配时间（找不到 entry 就按标签里的时分秒 + 日志末尾时间推日期），在日志里找该时间 120 秒内的真实用户类 user/message（`source.kind` 为 user / plugin:dsh-talk / plugin:dsh-onebot；`tool_result` 标签找 tool/result 事件）作为 marker 消息；若它不是标签（瘦身后重写成的原文片段），直接在 user/message 文本里按原文找它所在的消息（优先真实用户类）。
 2. 切点取包含 marker 消息的那个 turn 的 `turn/start`，并把 `turn/start` 之前紧邻的 `agent/inbox/spliced`（该轮收件箱插入 splice）一起保留（整轮保留，避免半截 turn/step/tool 对破坏关系校验；只留 turn/start 之后的移除 splice 会让 DSH 重放报 invalid persisted inbox splice）；切点之前只保留会话设置事件（`permission/preset`、`sandbox/mode`、`approval/policy`）放新日志最前面。
 3. 保留区重编号：seq 从 0 连续、turn 号从 1 连续（step 不变），同步重映射引用（surfaceOp 的 startSeq/endSeq、sourceEventSeqs、messageSeqs、shadowedSeqs/shadowedRange、headerSeq、sourceEventSeq、throughSeq、data.turn）。任何引用指回被清理前缀 → 报错不写文件。
-   - 表面合法性：裁剪后原 system prompt 头已被删；保留区首个表面事件不是 system/message 时，保留区里的 system/message（系统提示更新）会因缺受保护头被 DSH 拒载，所以要删掉（`droppedSystemMessages`）；被引用时报错不写。
+   - 表面合法性：裁剪后原 system prompt 头已被删；保留区首个表面事件不是 system/message 时，从被清理前缀复制最后一条 system/message 作为受保护 system 头，插到保留区第一个 step 开头（返回 `carriedSystemHead`，保留区的系统提示更新不再被删）；前缀里一条 system/message 都没有时才把保留区的 system/message 删掉（`droppedSystemMessages`）；被引用时报错不写。不带头的话，瘦身后 DSH 再写一条 system/message 就会校验失败、会话打不开（2026-12-19 20:27 主会话实测）。已缺头的旧日志用导出的 `insertProtectedHead({ logPath, donorLogPath })` 现场补头（donor 传瘦身前 `_zstd_` 备份）。
    - 会话标题：DSH 取最后一条 `session/title` 当标题。若最后一条标题在被清理前缀里、且保留区没有更新的标题，把它复制到新日志开头（会话设置之后、turn 之前），`messageSeqs` 清空，返回 `keptTitle`；保留区已有更新的标题则不动。
-4. 写回前做轻量关系校验；事件每帧 128 条重新压成带校验和的 zstd 帧，header 行原样；原日志先备份到该会话 baseDir 同目录 `<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`；写后回读校验，失败用备份恢复。不动 base/meta。
+4. 写回前做轻量关系校验；事件每帧 128 条重新压成带校验和的 zstd 帧，header 行原样；原日志先备份到该会话 baseDir 同目录 `<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`；写后回读校验，失败用备份恢复。base 不动。
+5. 瘦身后状态同步（2026-12-19 主会话实测后补）：tags 分配表按「消息在请求里的下标」存标签，瘦身重编号后旧下标全对不上，旧 ctxmark 标签不再被注入 → 代理 anchor-not-found。所以成功后清空该会话 tags 的 entries/order（`next` 保留），并把 meta.marker 换成保留区第一条真实用户消息的原文片段（`pickOriginalMarker`：20–60 字、原文连续子串、保留区 user/assistant 文本里只出现一次、不在 base 里）。返回 `previousMarker` / `newMarker` / `markerReset`，找不到则不动 meta/tags 并返回 `warning`。
 
 ### 限制与报错
 
@@ -52,20 +53,27 @@
   - 界面：关 DSH 前先切到别的会话，重启后自动打开的就是它，主会话不被自动打开。期间别切到它、也别用 `session_talk` 投它。
   - 确认 `session_list` 里没有它后，在别的会话里调 `ctx_thin(目标 sid)`，做完把临时改的插件配置改回、再重启一次。
   - 不重启、退出 DSH 应用后，用外部 node 脚本直接 import `src/extend/thin.mjs` 的 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })` 对主会话 sid 瘦身，完成后再启动 DSH。要等 DSH 真的关掉再跑（运行中持有日志写句柄，会和追加冲突）；node 用带内置 zstd 的 Node 24（DSH 运行时那个）。
-  - 最省事的是下面「关 DSH 时自动瘦身」钩子：正常关闭 DSH（不是强杀）后脚本会自动对日志达到阈值的会话瘦身。
+  - 对活跃会话最省事的是下面的一次性脚本 `thin-on-exit.mjs`：调用后脚本延迟关闭 DSH、等 DSH 退出后只对指定 sid 瘦身，第二个参数决定是否顺手重新拉起 DSH。
   - 或者等该会话真正休眠（不在 `agents.list()` 里）后再在 DSH 里调工具。
 
-## 关 DSH 时自动瘦身（auto-thin.mjs，2026-12-19 已做）
+## DSH 退出后瘦身指定会话（thin-on-exit.mjs，一次性脚本，2026-12-19）
 
-`ctx_thin` 对活跃会话拒绝，所以主会话这种一直在运行的会话平时瘦不了。`auto-thin.mjs` 是「关 DSH 时自动瘦身」的脚本钩子：
+`ctx_thin` 对活跃会话（如主会话）拒绝，因为 DSH 运行中持有日志写句柄。`thin-on-exit.mjs` 是一个**非常驻、无配置项**的一次性命令，只接受两个参数：
 
-- **触发**：DSH 正常关闭/退出时，插件在 `ctx.effect` 的 disposer 和 `process` 的 `exit`/`beforeExit` 里拉起 detached 脚本 `auto-thin.mjs --config <配置> --parent <DSH pid>`（`lib/index.js`）。脚本先等 DSH 进程退出（轮询 500ms，最长 180s，超时记日志放弃），再停 1.5s 让文件句柄释放。
-- **动作**：候选会话 = `autoThin.sids` 非空时就是它列出的 sid，否则扫描 `sessionsRoot` 下所有会话目录（目录名即 sid）；对日志体积 ≥ `autoThin.minBytes`（默认 1048576 = 1MB）的会话逐个调 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })`（已有 base 的才会瘦；没 base/报错的记日志继续下一个）。
-- **记录**：`state/auto-thin.log`（启动、每个会话的结果/错误、`done: thinned=N failed=N total=N` 汇总）；`state/auto-thin.lock` 防重复等待（已有活着的等待实例时直接退出，结束后清理）。
-- **配置**：`autoThin.enabled`（默认 `true`，设 `false` 关闭）、`autoThin.minBytes`（默认 `1048576`）、`autoThin.sids`（默认 `[]`＝全部会话；非空＝只对列出的完整 sid 处理，主会话只想瘦某一个时填它即可）。
+```
+node E:\rpg\dsh\publish\dsh-context-replace\src\extend\thin-on-exit.mjs <sid> <是否拉起DSH：true|false>
+```
+
+- 第一个参数 `<sid>`：要瘦身的会话完整 sid（必填，必须形如 `session-xxxx`）。
+- 第二个参数 `<是否拉起DSH>`：`true` 或 `false`（缺省按 `false`）。`true` = 瘦身完成后用关闭前记录下的 DSH 可执行文件重新拉起 DSH；`false` = 瘦完不拉起，等用户自己再开。
+- **流程**：主进程解析参数后用 CIM（`Win32_Process.Create`）创建独立 worker 并立即返回 → worker 等 15 秒（留时间给调用方把话说完）→ 找到 DSH 主进程（与 `_restart-dsh.ps1` 同口径）并强杀所有 `DSH NEXT` 进程 → 等 DSH 进程全部退出（最多 30 秒）→ 对指定 sid 调 `ctxThin({ ..., activeSids: [] })`（先备份原日志到 baseDir 同目录，只处理这一个 sid，别的会话不动）→ 第二个参数为 true 时用原 DSH exe 路径 `Start-Process` 拉起 DSH → 退出。
+  - worker 必须用 CIM 创建（父进程 WmiPrvSE），不能用 detached spawn：2026-12-19 实测 detached worker 是 DSH 进程树/job 的成员，DSH 被强杀时 worker 被连带杀掉，瘦身和拉起都没发生（日志只到 `DSH pid=...` 一行）。DSH_HOME 随 worker 命令行参数传入，因为 CIM 子进程不继承用户级环境变量（`loadConfig` 靠它算默认 sessionsRoot）。
+- **记录**：结果写 `state/thin-on-exit.log`（start、DSH pid/exe、杀掉/退出、`thinned sid before -> after bytes, backup=...`、`DSH 已拉起`、`done ok=... startedDsh=...`）。
+- **谁来找 DSH 进程/可执行文件**：worker 用 PowerShell `Get-CimInstance Win32_Process` 找 `DSH NEXT.exe` 主进程（命令行带引号且只带 `--next-*` 开关，排除子进程），记下它的 `ExecutablePath`，再 `Stop-Process -Force` 杀掉所有 `DSH NEXT` 进程；DSH 未运行时跳过杀进程直接瘦身。没有找到可执行文件路径时 `pullUp=true` 只记日志不拉起（可用环境变量 `DSH_NEXT_EXE` 兜底）。
+- **Node 版本**：worker 自动换成 DSH 运行时里的 node24（带内置 zstd，路径 `DSH_HOME\dsh-runtimes\dsh-next-primary-runtime\dependencies\node\bin\node.exe`，可用 `DSH_CONTEXT_REPLACE_NODE` 覆盖）；主进程只用参数解析和 spawn，任何 node 都能跑。
 - **限制**：
-  - 只在**正常关闭/退出** DSH 时触发；被强杀（taskkill /F、Stop-Process -Force、`_restart-dsh.ps1 -Force`、崩溃）不触发。
-  - 关 DSH 后脚本要跑一阵（解压、重压日志；主会话 80MB 级需要几秒到几十秒）。**等 `state/auto-thin.log` 出现 `done:` 行再重新打开 DSH**，避免脚本正在改日志时 DSH 又打开了该会话。
+  - 强杀关闭 DSH，不做正常退出；正在运行的回合会被直接打断（调用前先把该说的话说完）。
+  - 15 秒延迟写死（`EXIT_DELAY_MS`）；瘦身前脚本要跑一阵（解压、重压日志，主会话 80MB 级几秒到几十秒），**等 `state/thin-on-exit.log` 出现 `done ` 行（或 `pullUp=true` 时看日志里 `DSH 已拉起`）再继续操作**，避免 DSH 打开时脚本还在改日志。
   - 瘦身前的 `_zstd_<YYYYMMDD-HHMM>.zstd` 备份留在 baseDir 同目录，不自动清理（需要时手动删）。
   - 瘦身后的会话第一次打开前，建议留意 DSH 能正常打开该会话（日志关系校验已在写入前做，失败不写）。
 

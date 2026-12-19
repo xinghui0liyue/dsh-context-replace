@@ -6,8 +6,8 @@
 
 - 默认：`$DSH_HOME\context-replace\config.json`（`DSH_HOME` 未设时为 `~/.dsh\context-replace\config.json`）。
 - 可以用环境变量 `DSH_CONTEXT_REPLACE_CONFIG` 覆盖配置路径。
-- **不自动生成**：文件不存在时全部使用内置默认值，插件照常运行。要改配置时自己建这份文件（可以复制 `config/config.example.json` 改），只写想改的字段即可，缺的字段自动补默认值。
-- 格式：UTF-8 **无 BOM** 的 JSON。JSON 写坏或带 BOM 解析失败时会回退成全部默认值，但**不静默**：记一条 `[config] error` 日志（`state/proxy.log`），并在增量提醒和 `ctx_process` 返回里带 `[配置警告]`/`configError` 提示。改完用 `node -e "JSON.parse(require('fs').readFileSync('路径','utf8'))"` 验证一次。
+- **不自动生成**：文件不存在时全部使用内置默认值，插件照常运行。要改配置时自己建这份文件（可以复制 `config/config.example.json` 改——示例带逐字段注释），只写想改的字段即可，缺的字段自动补默认值。
+- 格式：UTF-8 JSON（BOM 可有可无）。支持 `//` 行注释和 `/* */` 块注释——`loadConfig` 会先剥注释和 BOM 再解析（字符串里的 `//` 不受影响），所以字段说明可以直接写在 config.json 里。JSON 写坏时解析失败会回退成全部默认值，但**不静默**：记一条 `[config] error` 日志（`state/proxy.log`），并在增量提醒和 `ctx_process` 返回里带 `[配置警告]`/`configError` 提示。改完验证：`node --input-type=module -e "import {loadConfig} from './src/config/index.mjs'; console.log(loadConfig('路径').configError || 'ok')"`。
 - 生效：代理每个请求都从磁盘重新读（热读），改完下一轮请求生效；只有 `proxy.enabled` 改了要重启 DSH。
 - `stateDir` 为空时，state 放在配置文件同目录的 `state/` 下。
 
@@ -18,9 +18,6 @@
 - `replace.passThroughOnError`（默认 `false`）：有 base 但替换失败（找不到 marker、base/meta 损坏、替换出错）时怎么办。`false`（默认）：本轮直接返回错误（提示「本会话上下文替换功能异常：…请交由其它会话排查处理，或禁用本会话的上下文替换」），不把整份未处理历史发给上游。`true`（静默透传）：照旧把请求原样转发——**风险**：上下文替换突然失效时会传递全量未处理的上下文，可能上下文爆掉、触发很长时间的压缩且可能丢失一些信息。非排障需要不建议打开。
 - `autoBackup`（默认 `true`）：`ctx_init` / `ctx_incr` 提交前自动把旧的 base 与 meta 备份到 baseDir 同目录（命名 `原文件名_YYYYMMDD-HHMM.md` / `.meta.json`，同一分钟重复提交加 `-2`、`-3` 后缀）；返回里带 `backup` 路径。设 `false` 关闭。
 - `autoBackupKeep`（默认 `3`）：每次提交备份后，按会话只保留最新 N 份备份（`.md` 与 `.meta.json` 成对删除），超出的最早那份被清掉；`0` 表示不自动删。按每个会话自己的 base 文件名计，不同会话互不影响；只清自动备份命名（`原文件名_YYYYMMDD-HHMM(-k)`）的文件，不碰 `_disable`、`_zstd_` 和其它会话。
-- `autoThin.enabled`（默认 `true`）：关 DSH 时自动瘦身（`ctx_thin` 的脚本钩子）。DSH 正常关闭/退出时插件拉起 `src/extend/auto-thin.mjs`（detached），等 DSH 进程退出后对 `sessionsRoot` 下所有会话里日志体积达到 `autoThin.minBytes` 的、已有 base 的会话逐个瘦身，结果记 `state/auto-thin.log`；被强杀（taskkill /F、Stop-Process -Force）不触发。设 `false` 关闭。
-- `autoThin.minBytes`（默认 `1048576`，即 1MB）：会话日志小于该字节数的不自动瘦身。
-- `autoThin.sids`（默认 `[]`）：只对哪些会话自动瘦身。留空（默认）＝扫描 `sessionsRoot` 下全部会话；填完整 sid 数组（如 `["session-00c9239d-…"]`）＝只处理列表里的会话，其它会话不管（列表里有但找不到日志/base 的记 `no-log` 或按 ctxThin 报错记日志跳过）。
 - `tokenMonitor`（默认 `true`）：关闭后不监控增量 token，增量提醒不会触发；重新开启时从重开后第一次请求的 usage 重新起算（清零）。
 - `nudge`（默认 `true`）：增量提醒开关（暂停用）；监控开着时重新开启会继续提醒。
 
@@ -67,4 +64,4 @@
 
 ## 示例
 
-默认值示例见 `config/config.example.json`。设计决议（为什么这么定）见 `docs/DESIGN.md` §11、§13。
+带逐字段注释的默认值示例见 `config/config.example.json`（可直接复制成 config.json 改值）。设计决议（为什么这么定）见 `docs/DESIGN.md` §11、§13。
