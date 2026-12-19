@@ -27,7 +27,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ## 状态（2026-12-19）
 
-核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（135 项，含假上游端到端；zstd 瘦身测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
+核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（168 项，含假上游端到端；zstd 瘦身测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
 
 ## 目录
 
@@ -36,34 +36,78 @@ DeepSeek Harness 的上下文整片替换（自建）。
 | `src/proxy/loader.mjs` | 拉起 / 复用 / 停掉代理（供 DSH 插件层调用） |
 | `src/proxy/proxy.mjs` | 本地代理：health、替换、提醒、转发上游、流式透传、SSE usage 解析、动态端口 |
 | `src/proxy/endpoint.mjs` | 端口动态切换后把 llm-deepseek 的运行时 baseURL 跟到实际代理端口（改 volatile 值，不写盘） |
+| `src/proxy/watchdog.mjs` | 代理守护：定时健康检查，连续失败超过阈值就重新拉起代理；DSH 退出时自己退出 |
 | `src/replace/session.mjs` | 读请求头判断会话 sid / 是否压缩请求 |
 | `src/replace/replace.mjs` | 全局设置文件读取、marker 切点、整片替换、孤儿 tool_result 修补、自检 |
 | `src/replace/files.mjs` | base/meta 查找三态、文件名净化、extendMatch、sessions 映射 |
+| `src/replace/tags.mjs` | marker 标签：生成 `<ctxmark …>`、给 user 消息文本最前面注入标签、标签状态存 `state/tags/<sid>.json` |
+| `src/replace/title-fallback.mjs` | 会话标题取不到时的回退：有带会话名的旧 base 且配置文件存在时临时把 `extendMatch` 设为 true，写 notice 提示模型向用户说明；配置文件不存在时不自动创建，只写异常提示 |
 | `src/reminder/monitor.mjs` | usage 记增量、基线管理、关后重开清零 |
 | `src/reminder/notify.mjs` | 提醒判定（阈值/冷却/单轮一次/初次）与文案 |
 | `src/context/rules.mjs` | 三档处理规则文本（怎么做 + 总则 + 格式 + 内容规则） |
-| `src/context/process.mjs` | ctx_process / ctx_init / ctx_incr / ctx_check / ctx_status（只落盘与返回状态，不判断内容） |
+| `src/context/process.mjs` | ctx_process / ctx_init / ctx_incr / ctx_check / ctx_status / ctx_toggle（只落盘与返回状态，不判断内容；ctx_init/ctx_incr 提交前自动备份旧 base/meta） |
+| `src/context/append.mjs` | ctx_append：按 marker 区间从会话日志取原文按段头追加进 base（清标签、跳过注入与工具输出，不改 meta/marker） |
 | `src/extend/move.mjs` | 会话搬家 ctx_move：把原会话已处理的 base/meta 复制给目标会话并换 marker（覆盖前先备份） |
 | `src/extend/thin.mjs` | zstd 会话日志瘦身 ctx_thin：清理目标会话日志开头到其 base marker 之间已被覆盖的内容（逐帧解压、重编号后写回，先备份） |
 | `src/extend/README.md` | 拓展层：会话搬家、zstd 会话日志瘦身、用户拓展使用技巧 |
 | `src/extend/USER-TIPS.md` | 用户可主动利用本功能做什么的技巧与经验 |
 | `src/config/index.mjs` | 配置默认值与加载（热读） |
+| `src/config/README.md` | 配置字段说明（唯一说明处） |
 | `src/tools/index.mjs` | 提供给 DSH 的工具清单与统一入口 |
 | `docs/DESIGN.md` | 设计 v0.3（各模块设计 + 决议记录） |
 | `docs/REQUIREMENTS.md` | 需求整理 |
 | `docs/RULES-REFERENCE.md` | 自定义处理规则参考模板（`rulesFile` 用） |
 | `test/run.mjs` | 自测（node test/run.mjs） |
 
-## 跑起来
+## 安装与使用
+
+### 安装（作为 DSH 插件）
+
+1. 把插件加进 DSH profile：profile 的 `package.json` 里 `dependencies` 加 `dsh-context-replace`（本地开发用 `link:` 指到本项目，或装包名），`dsh.profile.bundles` 加 `dsh-context-replace`。插件自带 `cordis.patch.yml`，会插入 `context-replace` 条目。
+2. 让 DSH 的模型请求走代理：profile 的 `cordis.patch.yml` 里给 `llm-deepseek` 配 `config.baseURL: http://127.0.0.1:18900/anthropic`（端口和配置里 `proxy.port` 一致）。
+   注意 baseURL 必须指向本机回环地址（127.0.0.1 / localhost）；插件只会把这种地址的运行时 baseURL 跟到实际端口，外部地址不动。
+3. 避免和 DSH 原生压缩冲突：profile 的 `cordis.patch.yml` 里加 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时也会用 internal/config hook 自动禁用这两个插件）。
+4. 重启 DSH。日志里出现 `[context-replace] loaded`、`proxy ready port=...`、`watchdog started`、`Host ready` 就是装好了。
+
+### 使用
+
+装好后不用做别的：正常在 DSH 里对话，代理每个请求自动做替换、给 user 消息打 marker 标签、增量提醒和 token 监控。模型可以调用 `ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_toggle`、`ctx_append` 这些工具。处理规则、工具说明和流程见 `docs/DESIGN.md` 以及对应功能文档。
+
+替换失败（有 base 但找不到 marker、base/meta 损坏或替换出错）时默认**不静默透传**：本轮直接返回错误提示「本会话上下文替换功能异常…请交由其它会话排查处理，或禁用本会话的上下文替换」。只有把配置 `replace.passThroughOnError` 设为 `true` 才恢复旧行为（原样转发全量上下文，可能上下文爆掉/长时间压缩/丢信息）。单会话禁用/启用可用 `ctx_toggle`。
+
+### 配置在哪
+
+- 配置文件：`$DSH_HOME\context-replace\config.json`（`DSH_HOME` 未设时为 `~/.dsh\context-replace\config.json`；可用环境变量 `DSH_CONTEXT_REPLACE_CONFIG` 覆盖路径）。
+- 不会自动生成：没有这个文件就全部用默认值，插件照常运行。要改配置时自己建这份文件（可以复制 `config\config.example.json` 改），只写想改的字段，缺字段自动补默认；UTF-8 无 BOM。写坏或带 BOM 时回退默认并在 `proxy.log` 记 `[config] error`，同时增量提醒和 `ctx_process` 返回里会带 `[配置警告]`/`configError`。
+- 改完热读，下一轮请求生效；只有 `proxy.enabled` 改了要重启 DSH。
+- **字段说明看 `src\config\README.md`**（唯一说明处）。
+
+### 开发与测试
 
 ```powershell
 node test/run.mjs
-# 手动起代理（默认读 config/config.json；从 config.example.json 复制一份）
+# 手动起代理（默认读 config/config.json；从 config.example.json 复制一份；仅开发/调试用，装成插件后实际读的是上面的 config.json）
 node src/proxy/proxy.mjs --config config/config.json
 ```
 
-配置字段见 `docs/DESIGN.md` §11 与 `config/config.example.json`。
+## 兼容性说明（DSH 升级后怎么判断要不要更新）
+
+插件靠下面几处和 DSH 对接。升级 DSH 后看这些点还在不在，基本就能判断会不会失效：
+
+1. **会话识别**：代理读请求头 `x-deepseek-harness-session-id`（会话 id）和 `x-deepseek-harness-compact`（1 表示压缩请求，不处理），见 `src\replace\session.mjs`。不依赖工具清单或工具注册。头名或含义变了 → 认不出会话，不替换、不打标签；升级后看 `state\proxy.log` 还有没有 `applied sid=...`。
+2. **请求走代理的方式**：靠 `llm-deepseek` 的 `baseURL` 指向本机回环代理（`/anthropic` 前缀会被剥掉再转发上游）；替换依赖 `/v1/messages` 请求体里的 `messages` 与 text / tool_result 内容块结构；token 监控依赖流式响应里的 `usage`。DSH 换模型链路（不再走 `llm-deepseek` 的 baseURL）、或改请求/响应格式 → 代理收不到请求或解析失败。升级后看日志 `applied`、`usage` 的 growth 是否照常累计。
+3. **代理的加载与端口同步**：插件加载时用 DSH 的 node 自己拉起 `src\proxy\proxy.mjs` 并等 health，再拉起 `src\proxy\watchdog.mjs`；端口被占时换空闲端口，并通过 `ctx.get('loader')` 的 `loader.entries()` 找 `llm-deepseek` 条目、`entry.update({ config })` 改运行时 baseURL（`src\proxy\endpoint.mjs`），只改指向本机回环的地址。DSH 改 loader entries / entry.update 的 API → 端口切换同步失效（正常端口下仍能跑，只是日志没有「llm-deepseek 运行时 baseURL」那行）。
+4. **工具挂载 API**：`defineTool`（参数是字段名到 schema 的映射，不是 JSON Schema）、`agent.ctx.tools.register`、`ctx.agents.list()`、`ctx.get('sessionTitle').get()`（返回对象取 `.title`）。这些变了 → 工具挂不上或标题取不到；升级后看日志有没有「挂上下文处理工具失败」、文件名是否退回 `<sid>.md`。标题取不到只是命名变差，替换本身不受影响。
+5. **原生压缩**：要求 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时用 internal/config hook 自动禁用）。DSH 改这两个插件名/配置项，或新增别的压缩 → 可能两边都动上下文，需要重新关掉新的压缩。
+6. **全局设置**：代理每轮自己从磁盘读 `globalSettingsFiles`（默认 `$DSH_HOME\AGENTS.md`）并包成 system-reminder 放在 base 前面，不依赖 DSH 怎么注入全局设置。只要文件路径和 `DSH_HOME` 不变就不受影响。
+7. **会话日志格式（只有 `ctx_thin` 依赖）**：v4 的 `session.v4.jsonl.zstd`、逐帧 zstd、事件类型与打开时关系校验规则（`user/message`、`assistant/message`、`tool/result`、`turn/start`、`agent/inbox/spliced`、`session/title`、会话设置事件等）。DSH 换日志版本或改校验规则 → `ctx_thin` 会报「只支持 v4 / 校验未通过」拒绝写；其它功能不受影响。升级后先拿一个副本干跑或等真机验证。
+8. **Node zstd**：`ctx_thin` 需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有 `ctx_thin` 不可用。
+9. **DSH 内部标题请求的排除**：按固定文本前缀（`Generate the session title from this JSON array` / `Update the session title from this JSON object`）跳过，见 `src\proxy\proxy.mjs` 的 `isSessionTitleRequest`。DSH 改这段文案 → 标题请求会被当普通请求打标签、记 usage（不致命，但会多出提醒和用量）。
+
+一句话：头不变、模型请求仍走 llm-deepseek 的 baseURL、工具 API 不变，替换、提醒、token 监控就基本照常；日志格式只影响 `ctx_thin`，标题 API 只影响会话名。
 
 ## 还没做
 
 - 无（zstd 会话日志瘦身已实现，见 `src/extend/README.md`；限制见 README 与 DESIGN）。
+- `ctx_thin` 对活跃会话仍拒绝；计划加「关 DSH 时自动瘦身」的脚本钩子（关 DSH 后 / 启动前自动调用 `ctxThin`）。
+- 多 provider 链路：目前只对 `llm-deepseek` 生效；计划加「加载方式」配置（默认 `llm-deepseek`）和「加载失败是否尝试其它链路」配置（配置的链路失败时换另一条并在日志写提示）。

@@ -8,9 +8,12 @@ import { replaceMessages, loadGlobalSettingsText, findMarkerHit } from '../src/r
 import { tagMessages, injectTag, loadTagState, saveTagState, newestTag } from '../src/replace/tags.mjs'
 import { resolveFiles, sanitizeTitle, baseFilename, metaFilename } from '../src/replace/files.mjs'
 import { readTokens, recordUsage, growthOf, resetTokenBaseline, syncTokenMonitorSwitch } from '../src/reminder/monitor.mjs'
-import { decideNudge, markNudged } from '../src/reminder/notify.mjs'
+import { decideNudge, markNudged, takeNotice } from '../src/reminder/notify.mjs'
 import { getRulesText } from '../src/context/rules.mjs'
-import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess } from '../src/context/process.mjs'
+import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess, ctxToggle } from '../src/context/process.mjs'
+import { ctxAppend } from '../src/context/append.mjs'
+import { loadConfig } from '../src/config/index.mjs'
+import { fixMissingTitleExtendMatch } from '../src/replace/title-fallback.mjs'
 import { ctxMove } from '../src/extend/move.mjs'
 import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
 import zlib from 'node:zlib'
@@ -249,6 +252,31 @@ ok('e2e: 标题生成请求不记 usage', !(readTokens(e2eState)['session-title-
 resp = await post('session-fresh', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: '新会话第一条消息' }] }] })
 const sentFresh = upBodies[upBodies.length - 1].body
 ok('e2e: 新会话首轮不注入初次提醒', resp.status === 200 && sentFresh.messages.length === 1 && !JSON.stringify(sentFresh.messages).includes('这个会话还没有 base'))
+// 9d. 替换失败默认报错（不静默透传），开启 passThroughOnError 才透传
+const e2eCfgNow = JSON.parse(fs.readFileSync(e2eCfgPath, 'utf8'))
+e2eCfgNow.autoBackup = false
+fs.writeFileSync(e2eCfgPath, JSON.stringify(e2eCfgNow))
+const e2eMap = JSON.parse(fs.readFileSync(path.join(e2eState, 'sessions.json'), 'utf8'))
+e2eMap['session-e2e2'] = { title: 'E2E2 失败测试', cwd: e2eWd }
+fs.writeFileSync(path.join(e2eState, 'sessions.json'), JSON.stringify(e2eMap))
+const badMarker = '<ctxmark p="dsh-context-replace" t="23:59:59">0999</ctxmark>'
+ctxInit({ config: { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: '' }, stateDir: e2eState, sid: 'session-e2e2', baseText: e2eBase, marker: badMarker })
+const upCountBeforeFail = upBodies.length
+resp = await post('session-e2e2', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: '这条消息里没有 marker' }] }] })
+ok('e2e: marker 找不到默认报错不透传', resp.status === 400 && resp.body.includes('上下文替换功能异常') && resp.body.includes('marker 找不到') && resp.body.includes('ctx_toggle') && upBodies.length === upCountBeforeFail)
+e2eCfgNow.replace.passThroughOnError = true
+fs.writeFileSync(e2eCfgPath, JSON.stringify(e2eCfgNow))
+resp = await post('session-e2e2', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: '这条消息里没有 marker' }] }] })
+ok('e2e: 开启静默透传后替换失败照旧透传', resp.status === 200 && upBodies.length === upCountBeforeFail + 1)
+e2eCfgNow.replace.passThroughOnError = false
+fs.writeFileSync(e2eCfgPath, JSON.stringify(e2eCfgNow))
+// 9e. notice（标题回退提示）附加到请求末尾
+fs.writeFileSync(path.join(e2eState, 'notices.json'), JSON.stringify({ 'session-e2e2': { text: '会话标题暂时取不到，已临时把 extendMatch 设为 true', at: Date.now() }, 'session-e2e': { text: '会话标题暂时取不到，已临时把 extendMatch 设为 true', at: Date.now() } }))
+resp = await post('session-e2e2', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: '这条消息里没有 marker' }] }] })
+ok('e2e: 替换失败报错时不丢 notice（notice 还留着）', resp.status === 400 && JSON.parse(fs.readFileSync(path.join(e2eState, 'notices.json'), 'utf8'))['session-e2e2'] !== undefined)
+resp = await post('session-e2e', { model: 'deepseek-flash', stream: false, messages: e2eMessages.concat([{ role: 'user', content: e2eNewTag + '\n带 notice 的请求' }]) })
+const sentNotice = upBodies[upBodies.length - 1]
+ok('e2e: notice 附加到请求末尾并取走', resp.status === 200 && sentNotice.body.messages[sentNotice.body.messages.length - 1].content[0].text.includes('会话标题暂时取不到') && !JSON.parse(fs.readFileSync(path.join(e2eState, 'notices.json'), 'utf8'))['session-e2e'])
 if (e2eProxy.server) await new Promise((res) => e2eProxy.server.close(res))
 await new Promise((res) => upSrv.close(res))
 
@@ -526,5 +554,120 @@ if (typeof zlib.zstdCompressSync !== 'function') {
   const nl4 = readZstdLog(logPath4)
   ok('ctx_thin: 标题事件在设置之后、turn 开始之前，messageSeqs 清空', nl4.events[3].type === 'session/title' && nl4.events[3].data.title === '瘦身前的标题' && Array.isArray(nl4.events[3].data.messageSeqs) && nl4.events[3].data.messageSeqs.length === 0 && nl4.events[4].type === 'turn/start')
 }
+
+// 16. 配置解析失败：记 configError，在提醒与工具返回里提示
+const cdir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-cfg-'))
+const goodCfg = path.join(cdir, 'config.json')
+fs.writeFileSync(goodCfg, JSON.stringify({ replace: { enabled: true }, autoBackup: false }))
+let lcfg = loadConfig(goodCfg)
+ok('config: 正常配置无 configError 且合并默认', !lcfg.configError && lcfg.replace.passThroughOnError === false && lcfg.autoBackup === false)
+const badCfg = path.join(cdir, 'broken.json')
+fs.writeFileSync(badCfg, '{"replace": {"enabled": true},}')
+lcfg = loadConfig(badCfg)
+ok('config: JSON 写坏记 configError 并回退默认', !!lcfg.configError && lcfg.configError.includes('解析失败') && lcfg.replace.enabled === true && lcfg.replace.passThroughOnError === false)
+ok('config: 不存在的配置文件不算错误', !loadConfig(path.join(cdir, 'nope.json')).configError)
+const nudgeWarn = decideNudge({ config: { ...cfgN, configError: lcfg.configError }, stateDir, sid: 'session-abc-warn', files: filesOldBase, growth: 60000, messages: nmsgs })
+ok('nudge: 配置解析失败在提醒里提示', nudgeWarn.nudge === true && nudgeWarn.text.includes('[配置警告]') && nudgeWarn.text.includes('解析失败'))
+const procWarn = ctxProcess({ config: { ...pcfgO, configError: lcfg.configError }, stateDir: pstate, sid: 'session-p' })
+ok('ctx_process: 返回 configError', procWarn.configError === lcfg.configError)
+
+// 17. ctx_toggle 禁用/启用
+const tgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-toggle-'))
+const tgWd = path.join(tgDir, 'wd'); fs.mkdirSync(tgWd, { recursive: true })
+const tgState = path.join(tgDir, 'state'); fs.mkdirSync(tgState, { recursive: true })
+fs.writeFileSync(path.join(tgState, 'sessions.json'), JSON.stringify({ 'session-tg': { title: '开关测试', cwd: tgWd }, 'session-tg2': { title: '开关测试2', cwd: tgWd } }))
+const tgCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: '' }
+ctxInit({ config: tgCfg, stateDir: tgState, sid: 'session-tg', baseText: base1, marker: marker1 })
+let tgr = ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg', action: 'disable' })
+ok('ctx_toggle: 禁用后 base/meta 加 _disable 后缀', tgr.ok === true && tgr.action === 'disabled' && fs.existsSync(path.join(tgWd, 'dsh-context-replace_memory', '开关测试_session-tg_disable.md')) && fs.existsSync(path.join(tgWd, 'dsh-context-replace_memory', '开关测试_session-tg_disable.meta.json')))
+ok('ctx_toggle: 禁用后状态 closed', ctxStatus({ config: tgCfg, stateDir: tgState, sid: 'session-tg' }).closed === true)
+tgr = ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg', action: 'disable' })
+ok('ctx_toggle: 已禁用再禁用提示', tgr.ok === false && tgr.message.includes('已禁用上下文替换功能'))
+tgr = ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg', action: 'enable' })
+ok('ctx_toggle: 启用去掉后缀恢复', tgr.ok === true && tgr.action === 'enabled' && fs.existsSync(path.join(tgWd, 'dsh-context-replace_memory', '开关测试_session-tg.md')) && ctxStatus({ config: tgCfg, stateDir: tgState, sid: 'session-tg' }).exists === true)
+tgr = ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg', action: 'enable' })
+ok('ctx_toggle: 已启用再启用提示', tgr.ok === false && tgr.message.includes('启用状态'))
+tgr = ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg2', action: 'disable' })
+ok('ctx_toggle: 没 base 的会话禁用给出提示', tgr.ok === false && tgr.message.includes('还没有 base'))
+assert.throws(() => ctxToggle({ config: tgCfg, stateDir: tgState, sid: 'session-tg', action: 'bogus' }), /disable/)
+passed++; console.log('ok', passed, 'ctx_toggle: 非法 action 报错')
+
+// 18. ctx_incr 提交前自动备份
+const bkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-bak-'))
+const bkWd = path.join(bkDir, 'wd'); fs.mkdirSync(bkWd, { recursive: true })
+const bkState = path.join(bkDir, 'state'); fs.mkdirSync(bkState, { recursive: true })
+fs.writeFileSync(path.join(bkState, 'sessions.json'), JSON.stringify({ 'session-bk': { title: '备份测试', cwd: bkWd } }))
+const bkCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: '' }
+ctxInit({ config: bkCfg, stateDir: bkState, sid: 'session-bk', baseText: base1, marker: marker1 })
+ctxIncr({ config: bkCfg, stateDir: bkState, sid: 'session-bk', baseText: base2, marker: marker2 })
+const markerBk3 = 'type="text" time="2026-12-18 12:06:00">m333</acp>'
+const bkRes = ctxIncr({ config: bkCfg, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第三版', marker: markerBk3 })
+ok('backup: ctx_incr 自动备份旧 base/meta 到同目录', Array.isArray(bkRes.backup) && bkRes.backup.length === 2 && path.dirname(bkRes.backup[0]) === path.dirname(bkRes.basePath) && /^备份测试_session-bk_\d{8}-\d{4}(-\d+)?\.md$/.test(path.basename(bkRes.backup[0])) && /^备份测试_session-bk_\d{8}-\d{4}(-\d+)?\.meta\.json$/.test(path.basename(bkRes.backup[1])))
+ok('backup: 备份内容是旧 base', fs.readFileSync(bkRes.backup[0], 'utf8') === base2)
+const bkResOff = ctxIncr({ config: { ...bkCfg, autoBackup: false }, stateDir: bkState, sid: 'session-bk', baseText: base2 + '\n\n第三版\n四', marker: 'type="text" time="2026-12-18 12:07:00">m444</acp>' })
+ok('backup: autoBackup=false 不备份', Array.isArray(bkResOff.backup) && bkResOff.backup.length === 0)
+
+// 19. ctx_append：按 marker 区间从会话日志取原文追加
+if (typeof zlib.zstdCompressSync === 'function') {
+  const apDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-append-'))
+  const apWd = path.join(apDir, 'wd'); fs.mkdirSync(apWd, { recursive: true })
+  const apState = path.join(apDir, 'state'); fs.mkdirSync(apState, { recursive: true })
+  const apSessions = path.join(apDir, 'sessions')
+  const apLogDir = path.join(apSessions, '--E-rpg-dsh-dafeiyu--', 'session-append'); fs.mkdirSync(apLogDir, { recursive: true })
+  fs.writeFileSync(path.join(apState, 'sessions.json'), JSON.stringify({ 'session-append': { title: '追加测试', cwd: apWd } }))
+  const apCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: apSessions }
+  const oldTag = '<ctxmark p="dsh-context-replace" t="11:00:00">0200</ctxmark>'
+  const newTag = '<ctxmark p="dsh-context-replace" t="11:05:00">0201</ctxmark>'
+  const apBase = '## base\n\n追加测试的 base，足够长的内容用于校验自检。'
+  ctxInit({ config: apCfg, stateDir: apState, sid: 'session-append', baseText: apBase, marker: oldTag })
+  saveTagState(apState, 'session-append', { next: 202, entries: { '0': { tag: oldTag, t: '2026-12-19T11:00:00+08:00', kind: 'text' }, '1': { tag: newTag, t: '2026-12-19T11:05:00+08:00', kind: 'text' } }, order: ['0', '1'] })
+  const T0 = Date.parse('2026-12-19T11:00:00+08:00')
+  let sq = 0
+  const mkA = (type, data, extra = {}, tm) => ({ seq: sq++, type, time: tm !== undefined ? tm : T0 - 30000 + sq * 1000, data, ...extra })
+  const apEvents = [
+    mkA('user/message', { id: 'u0', role: 'user', content: [{ type: 'text', text: '旧 marker 这条原话' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, T0 - 1000),
+    mkA('assistant/message', { turn: 1, step: 1, message: { id: 'a0', role: 'assistant', content: [{ type: 'text', text: '旧 marker 后的回复' }] }, usage: {} }, { surfaceOp: 'append' }, T0 + 1000),
+    mkA('user/message', { id: 'r1', role: 'user', content: [{ type: 'text', text: '<system-reminder>注入</system-reminder>' }, { type: 'text', text: '<ctxmark p="dsh-context-replace" t="11:01:00">0200</ctxmark>\n中间的用户原话' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, T0 + 2000),
+    mkA('user/message', { id: 'i1', role: 'user', content: [{ type: 'text', text: 'runtime 注入' }], source: { kind: 'runtime-context' } }, { surfaceOp: 'append' }, T0 + 2500),
+    mkA('assistant/message', { turn: 1, step: 1, message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: '中间回复 <ctxmark p="dsh-context-replace" t="11:02:00">0201</ctxmark> 结束' }] }, usage: {} }, { surfaceOp: 'append' }, T0 + 3000),
+    mkA('user/message', { id: 'new', role: 'user', content: [{ type: 'text', text: '新 marker 这条不进 base' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, T0 + 300000),
+  ]
+  const apHeader = { type: 'session', version: 4, id: 'session-append', createdAt: 1, cwd: apWd, isSeeded: false, delegationDepth: 0 }
+  const zOpts = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }
+  const apLogPath = path.join(apLogDir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(apLogPath, Buffer.concat([
+    zlib.zstdCompressSync(Buffer.from(JSON.stringify(apHeader) + '\n', 'utf8'), zOpts),
+    ...apEvents.map((e) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(e) + '\n', 'utf8'), zOpts)),
+  ]))
+  const apRes = ctxAppend({ config: apCfg, stateDir: apState, sessionsRoot: apSessions, sid: 'session-append' })
+  ok('ctx_append: 追加 4 段且只取原话和回复正文', apRes.ok === true && apRes.changed === true && apRes.appended === 4 && apRes.items.map((x) => x.seq + ':' + x.role).join(',') === '0:user,1:assistant,2:user,4:assistant')
+  const apBaseAfter = fs.readFileSync(apRes.basePath, 'utf8')
+  ok('ctx_append: 按段头追加、清掉标签、跳过注入', apBaseAfter.startsWith(apBase) && apBaseAfter.includes('--- [seq0] user (') && apBaseAfter.includes('旧 marker 这条原话') && apBaseAfter.includes('--- [seq2] user (') && apBaseAfter.includes('中间的用户原话') && apBaseAfter.includes('--- [seq4] assistant (') && !apBaseAfter.includes('<ctxmark') && !apBaseAfter.includes('<system-reminder>') && !apBaseAfter.includes('runtime 注入') && !apBaseAfter.includes('新 marker 这条不进 base'))
+  const apMeta = JSON.parse(fs.readFileSync(path.join(apWd, 'dsh-context-replace_memory', '追加测试_session-append.meta.json'), 'utf8'))
+  ok('ctx_append: 不改 meta/marker', apMeta.marker === oldTag && apMeta.baseBytes === Buffer.byteLength(apBase))
+  assert.throws(() => ctxAppend({ config: apCfg, stateDir: apState, sessionsRoot: apSessions, sid: 'session-append', newMarker: oldTag }), /相同/)
+  passed++; console.log('ok', passed, 'ctx_append: 新旧 marker 相同报错')
+  const apIncr = ctxIncr({ config: apCfg, stateDir: apState, sid: 'session-append', baseText: apBaseAfter, marker: newTag })
+  ok('ctx_append: 追加后 ctx_incr 可提交', apIncr.ok === true && ctxCheck({ config: apCfg, stateDir: apState, sid: 'session-append' }).ok === true)
+}
+
+// 20. 标题取不到回退：有配置自动开 extendMatch；无配置不改并写异常提示
+const tfDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-title-'))
+const tfWd = path.join(tfDir, 'wd'); fs.mkdirSync(tfWd, { recursive: true })
+const tfState = path.join(tfDir, 'state'); fs.mkdirSync(tfState, { recursive: true })
+fs.writeFileSync(path.join(tfState, 'sessions.json'), JSON.stringify({ 'session-tf': { title: '标题测试', cwd: tfWd } }))
+const tfCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: '' }
+ctxInit({ config: tfCfg, stateDir: tfState, sid: 'session-tf', baseText: base1, marker: marker1 })
+const tfCfgPath = path.join(tfDir, 'config.json')
+fs.writeFileSync(tfCfgPath, JSON.stringify({ replace: { enabled: true }, filenameWithSessionName: true, extendMatch: false, nudgeText: 'keep-me' }))
+let tfRes = fixMissingTitleExtendMatch({ configPath: path.join(tfDir, 'missing-config.json'), stateDir: tfState, sid: 'session-tf', titleReason: 'title-empty', hasNamedBase: true, extendMatch: false, filenameWithSessionName: true })
+ok('title-fallback: 无配置文件不自动建配置，写异常提示', tfRes.ok === false && tfRes.reason === 'no-config' && !fs.existsSync(path.join(tfDir, 'missing-config.json')) && takeNotice(tfState, 'session-tf').includes('配置文件不存在'))
+tfRes = fixMissingTitleExtendMatch({ configPath: tfCfgPath, stateDir: tfState, sid: 'session-tf', titleReason: 'title-empty', hasNamedBase: true, extendMatch: false, filenameWithSessionName: true })
+const tfAfter = JSON.parse(fs.readFileSync(tfCfgPath, 'utf8'))
+ok('title-fallback: 有配置时自动打开 extendMatch 且保留其它字段', tfRes.ok === true && tfRes.changed === true && tfAfter.extendMatch === true && tfAfter.filenameWithSessionName === true && tfAfter.nudgeText === 'keep-me')
+const tfNotice = takeNotice(tfState, 'session-tf')
+ok('title-fallback: 写 notice 提示模型向用户说明', tfNotice.includes('临时') && tfNotice.includes('extendMatch') && tfNotice.includes('filenameWithSessionName'))
+ok('title-fallback: notice 取一次就删', takeNotice(tfState, 'session-tf') === '')
+ok('title-fallback: 写回配置无 BOM', fs.readFileSync(tfCfgPath)[0] !== 0xEF)
 
 console.log('ALL PASS', passed)

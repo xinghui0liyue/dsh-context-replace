@@ -40,6 +40,18 @@
 - 开头事件（compaction 记录、`session/end-seed` 等）会随前缀删除；`session/title` 按上面规则保留最后一条；历史展示以目标会话实际打开验证为准。
 - 测试：`node test/run.mjs`（需要带内置 zstd 的 Node 24，DSH 的运行时即可；旧 Node 会跳过该节）。
 
+### 使用场景 / 范例
+
+- **会话日志大 → 打开会话慢**：主会话日志 78.9MB 时（其它会话 4–9MB），DSH 自带投影插件 dsh-context 每轮报 `worker fold ... failed; folding on the host thread instead (DataCloneError: () => current could not be cloned.)`，worker 重算失败改在主线程做投影回填，`Host ready → projection rows backfilled` 要 17–28 秒（2026-12-19 17:30 那次约 28 秒、18:02 那次约 17 秒），重启后打开主会话明显变慢。这是投影插件在重算整份历史，不是上下文替换本身的开销；瘦身把已被 base 覆盖的前缀裁掉后日志小很多（例：测试鱼会话 928616B → 205255B、事件 478 → 162），投影回填也会变快。可以作为「日志太大、打开变慢」时用 ctx_thin 的典型场景。
+- **一直在运行的会话（如主会话）怎么瘦身**：`ctx_thin` 对活跃会话（`ctx.agents.list()` 里有它）会拒绝。前提是让该会话不在 `agents.list()` 里。除了界面自动打开，**绑定了该会话的插件也会在 DSH 启动时把它加载进来**，2026-12-19 实测踩到的两处：
+  - `dsh-onebot-qq`：私聊/群聊映射文件 `$DSH_HOME\media\onebot\chat-sessions.json` 里的每个 chat 在插件启动时都会 `resumeChat` 恢复 agent（`registry.js` 的 `startupResumeEnabled` 默认 true），哪怕没在界面点过它。想瘦身绑定的会话，要临时在该插件配置里加 `startupResumeEnabled: false`（`cordis.patch.yml` 的 `dsh-onebot` 段 config 下），重启后才不会恢复；瘦完删掉这项再重启。
+  - `dsh-bili-whale`：「自主生物钟」的目标会话写死在 `$DSH_HOME\whale-session-target.json`，插件内每 60 秒 tick 一次，到点会往这个会话发消息（`sessionController.prompt`），同样会让它进入内存。它不在 DSH 的 schedule 列表里。想瘦身绑定的会话，要临时停掉它或把目标改到别的会话。
+  - `dsh-talk` 的 resume 纸条：启动约 60 秒后投给主会话并唤醒——要么重启时不写 `resume.md`，要么在 60 秒内做完。
+  - 界面：关 DSH 前先切到别的会话，重启后自动打开的就是它，主会话不被自动打开。期间别切到它、也别用 `session_talk` 投它。
+  - 确认 `session_list` 里没有它后，在别的会话里调 `ctx_thin(目标 sid)`，做完把临时改的插件配置改回、再重启一次。
+  - 不重启、退出 DSH 应用后，用外部 node 脚本直接 import `src/extend/thin.mjs` 的 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })` 对主会话 sid 瘦身，完成后再启动 DSH。要等 DSH 真的关掉再跑（运行中持有日志写句柄，会和追加冲突）；node 用带内置 zstd 的 Node 24（DSH 运行时那个）。
+  - 或者等该会话真正休眠（不在 `agents.list()` 里）后再在 DSH 里调工具。
+
 ## 用户拓展使用技巧
 
 见同目录 `USER-TIPS.md`：列用户可主动利用本功能做什么（处理上下文污染、清掉过期规则 / 经验 / 结论等）。

@@ -8,7 +8,7 @@ import { parseSession } from '../replace/session.mjs'
 import { resolveFiles, readBase, readMeta, writeTextAtomic } from '../replace/files.mjs'
 import { replaceMessages, loadGlobalSettingsText, findMarkerHit } from '../replace/replace.mjs'
 import { recordUsage, growthOf, syncTokenMonitorSwitch, usageTotal } from '../reminder/monitor.mjs'
-import { decideNudge, markNudged } from '../reminder/notify.mjs'
+import { decideNudge, markNudged, takeNotice } from '../reminder/notify.mjs'
 import { loadTagState, saveTagState, tagMessages, latestTagOf } from '../replace/tags.mjs'
 
 export const INSTANCE = 'dsh-context-replace'
@@ -82,10 +82,15 @@ export function parseUsageFromStream(buf, contentType) {
 
 export function createProxyHandler(configPath) {
   let lastCfg = loadConfig(configPath)
+  let lastConfigErrorLogged = ''
   return async function handler(req, res) {
     let cfg
     try { cfg = loadConfig(configPath) } catch { cfg = lastCfg }
     lastCfg = cfg
+    if (cfg.configError && cfg.configError !== lastConfigErrorLogged) {
+      lastConfigErrorLogged = cfg.configError
+      log(cfg.stateDir, '[config] error', cfg.configError)
+    }
     const url = new URL(req.url || '/', 'http://127.0.0.1')
     if (url.pathname === HEALTH_PATH) {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -102,6 +107,14 @@ export function createProxyHandler(configPath) {
     const sess = parseSession(req.headers)
     let outBuf = raw
     const meta = { sid: sess.sid, replaced: false, nudged: false, isMessages, stateDir: cfg.stateDir }
+    const replyReplaceError = (reason) => {
+      log(cfg.stateDir, '[ctx] fail', 'sid=' + sess.sid, reason, 'passThrough=' + (cfg.replace.passThroughOnError === true))
+      if (cfg.replace.passThroughOnError === true) return false
+      const message = '本会话上下文替换功能异常：' + reason + '。请交由其它会话排查处理，或禁用本会话的上下文替换（调用 ctx_toggle 工具，sid=' + sess.sid + '，action=disable；或手工把该会话的 base/meta 文件名加 _disable 后缀）。'
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ type: 'error', error: { type: 'context_replace_error', message } }))
+      return true
+    }
     if (isMessages && cfg.replace.enabled && sess.sid && !sess.isCompact) {
       try {
         syncTokenMonitorSwitch(cfg.stateDir, !!cfg.tokenMonitor)
@@ -115,7 +128,10 @@ export function createProxyHandler(configPath) {
           if (files.exists && files.basePath) {
             const base = readBase(files.basePath)
             const metaFile = readMeta(files.metaPath)
-            if (base && metaFile && metaFile.marker) {
+            if (!(base && metaFile && metaFile.marker)) {
+              log(cfg.stateDir, '[ctx] skip', 'sid=' + sess.sid, 'base-or-meta-invalid')
+              if (replyReplaceError('base 或 meta 缺失/损坏，无法替换（base 文件或 meta.marker 读不到）')) return
+            } else {
               meta.baseKey = String(metaFile.updatedAt || '')
               const gs = loadGlobalSettingsText(cfg)
               if (gs.errors.length) log(cfg.stateDir, '[ctx] global-settings', gs.errors.join('; '))
@@ -146,6 +162,11 @@ export function createProxyHandler(configPath) {
                     meta.nudged = true
                     markNudged(cfg.stateDir, sess.sid, d.fp)
                   }
+                  const nt = takeNotice(cfg.stateDir, sess.sid)
+                  if (nt) {
+                    body.messages = [...body.messages, { role: 'user', content: [{ type: 'text', text: '[dsh-context-replace] ' + nt + '\n（这是插件提示：请在本轮回复里向用户说明这件事。）' }] }]
+                    log(cfg.stateDir, '[ctx] notice', 'sid=' + sess.sid)
+                  }
                   outBuf = Buffer.from(JSON.stringify(body), 'utf8')
                   log(cfg.stateDir, '[ctx] applied', 'sid=' + sess.sid, 'n=' + (body.messages.length - r.hitIndex), 'growth=' + growth, 'tags=' + order.length, d.nudge ? 'nudge=' + d.mode : 'nudge=no(' + d.reason + ')')
                 } else {
@@ -153,6 +174,7 @@ export function createProxyHandler(configPath) {
                 }
               } else {
                 log(cfg.stateDir, '[ctx] skip', 'sid=' + sess.sid, 'anchor-not-found')
+                if (replyReplaceError('marker 找不到（上下文里没有 meta.marker 对应的标签，可能 base 被改过或 marker 与当前上下文对不上）')) return
               }
             }
           } else if (files.isFirst) {
@@ -172,12 +194,19 @@ export function createProxyHandler(configPath) {
               markNudged(cfg.stateDir, sess.sid, d.fp)
               log(cfg.stateDir, '[ctx] first-nudge', 'sid=' + sess.sid)
             }
+            const ntFirst = takeNotice(cfg.stateDir, sess.sid)
+            if (ntFirst) {
+              body.messages = [...body.messages, { role: 'user', content: [{ type: 'text', text: '[dsh-context-replace] ' + ntFirst + '\n（这是插件提示：请在本轮回复里向用户说明这件事。）' }] }]
+              log(cfg.stateDir, '[ctx] notice', 'sid=' + sess.sid)
+            }
             outBuf = Buffer.from(JSON.stringify(body), 'utf8')
           }
         }
       } catch (e) {
+        meta.replaced = false; meta.nudged = false
         log(cfg.stateDir, '[ctx] error', String((e && e.message) || e))
-        outBuf = raw; meta.replaced = false; meta.nudged = false
+        if (replyReplaceError('替换处理出错（' + String((e && e.message) || e) + '）')) return
+        outBuf = raw
       }
     }
     forward(req, res, cfg, url, outBuf, meta)

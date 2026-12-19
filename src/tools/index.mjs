@@ -1,4 +1,5 @@
-import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess } from '../context/process.mjs'
+import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess, ctxToggle } from '../context/process.mjs'
+import { ctxAppend } from '../context/append.mjs'
 import { ctxMove } from '../extend/move.mjs'
 import { ctxThin } from '../extend/thin.mjs'
 
@@ -13,6 +14,8 @@ export const CONTEXT_TOOLS = [
   { name: 'ctx_incr', fn: ctxIncr, description: '增量：校验后更新 base 与 marker，成功后重置提醒状态与 token 基线' },
   { name: 'ctx_move', fn: ctxMove, description: '会话搬家（场景 1）：把原会话已处理好的 base/meta 复制给目标会话，marker 换成目标会话最新标签；目标旧上下文被覆盖（覆盖前先备份到目标 base 目录同目录，命名规范 原文件名_<YYYYMMDD-HHMM>.md）。流程：原会话先主动增量一次 → 调 ctx_move(sourceSid, targetSid) → 可选通知目标会话核对' },
   { name: 'ctx_thin', fn: ctxThin, description: 'zstd 会话日志瘦身（仅供已有 base 的会话使用）：清理目标会话 zstd 会话日志开头到该会话 base marker 之间已被 base 覆盖的旧内容，保留包含 marker 的那一轮 turn 及之后全部日志；参数 sid 是目标会话的完整 sid（可以不是当前会话）。前提：已有 base/meta、会话当前未运行、日志为 v4 且非 seeded。逐帧解压重写并重编号 seq/turn、重映射引用；原日志先备份到 baseDir 同目录（<base 文件名>_zstd_<YYYYMMDD-HHMM>.zstd）；不动 base/meta' },
+  { name: 'ctx_append', fn: ctxAppend, description: '从会话日志按 marker 区间（旧 marker 那条消息含 → 新 marker 那条消息不含）把原文追加进当前会话的 base：只取用户原话和 assistant 回复正文，清掉 ctxmark 标签，跳过工具输出/系统注入/空消息，按 --- [seqN] role (时间) --- 段头追加到末尾。不改 meta/marker；追加后按规则删改再调 ctx_incr。仅供已有 base 的会话使用' },
+  { name: 'ctx_toggle', fn: ctxToggle, description: '禁用或启用目标会话的上下文替换功能：参数 sid（目标会话完整 sid）、action（disable 禁用 / enable 启用）。禁用把该会话的 base 与 meta 文件名加 _disable 后缀（下一轮请求起只透传不替换）；启用去掉后缀恢复。已禁用再禁用提示「目标会话已禁用上下文替换功能」，已启用再启用提示已启用' },
 ]
 
 export function findTool(name) {

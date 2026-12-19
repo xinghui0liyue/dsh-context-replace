@@ -3,7 +3,8 @@ import path from 'node:path'
 
 export const DEFAULTS = {
   proxy: { enabled: true, port: 18900, upstream: 'https://api.deepseek.com/anthropic' },
-  replace: { enabled: true },
+  replace: { enabled: true, passThroughOnError: false },
+  autoBackup: true,
   baseDir: '',
   filenameWithSessionName: true,
   extendMatch: false,
@@ -35,9 +36,23 @@ export function mergeConfig(base, over) {
 
 export function loadConfig(configPath) {
   let over = {}
-  try { over = JSON.parse(fs.readFileSync(configPath, 'utf8')) } catch { over = {} }
+  let configError = ''
+  try {
+    const raw = fs.readFileSync(configPath, 'utf8')
+    try {
+      over = JSON.parse(raw)
+      if (!over || typeof over !== 'object' || Array.isArray(over)) { over = {}; configError = '配置文件解析失败（' + configPath + '）：顶层不是 JSON 对象；已回退默认值' }
+    } catch (e) {
+      over = {}
+      configError = '配置文件解析失败（' + configPath + '）：' + ((e && e.message) || e) + '；已回退默认值'
+    }
+  } catch (e) {
+    over = {}
+    if (e && e.code !== 'ENOENT') configError = '配置文件读取失败（' + configPath + '）：' + ((e && e.message) || e) + '；已回退默认值'
+  }
   const cfg = mergeConfig(DEFAULTS, over)
   if (!cfg.stateDir) cfg.stateDir = path.join(path.dirname(configPath), 'state')
   if (!cfg.sessionsRoot && process.env.DSH_HOME) cfg.sessionsRoot = path.join(process.env.DSH_HOME, 'sessions')
+  if (configError) cfg.configError = configError
   return cfg
 }

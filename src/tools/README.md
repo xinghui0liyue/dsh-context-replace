@@ -3,7 +3,7 @@
 提供给 DSH 的工具清单与统一入口。
 
 - 统一入口：`src/tools/index.mjs`，导出 `CONTEXT_TOOLS`（工具名 + 函数 + 说明）和 `findTool(name)`。
-- 工具实现：`ctx_move`（`src/extend/move.mjs`）、`ctx_thin`（`src/extend/thin.mjs`）在拓展层，其余都在 `src/context/process.mjs`，入参统一是 `{ config, stateDir, sid, ... }`；插件层 `lib/index.js` 按 agent 包装成 DSH 工具（`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`）。
+- 工具实现：`ctx_move`（`src/extend/move.mjs`）、`ctx_thin`（`src/extend/thin.mjs`）在拓展层，`ctx_append` 在 `src/context/append.mjs`，其余都在 `src/context/process.mjs`，入参统一是 `{ config, stateDir, sid, ... }`；插件层 `lib/index.js` 按 agent 包装成 DSH 工具（`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_toggle`、`ctx_append`）。
 - 原来的 `ctx_marker` 不再提供给 DSH：新旧 marker 由 `ctx_process` 一次返回（内部函数 newestTag 仍供 nudge 与代理使用）。
 
 | 工具名 | 函数 | 作用 | 入参 | 返回 |
@@ -15,6 +15,8 @@
 | `ctx_incr` | `ctxIncr` | 增量：更新 base 与 marker | 同 `ctx_init`（`baseText` 是处理后的完整 base） | 同上 |
 | `ctx_move` | `ctxMove` | 会话搬家（场景 1）：把原会话已处理好的 base/meta 复制给目标会话，marker 换成目标最新标签；目标旧 base/meta 先备份到目标 base 目录同目录（命名规范 `原文件名_YYYYMMDD-HHMM.md` / `.meta.json`）再覆盖；原会话文件不动 | `{config, stateDir, sourceSid, targetSid}` | `{ok, sourceSid, targetSid, basePath, metaPath, bytes, marker, sourceMarker, backupDir, backupFiles, warning, hint}` |
 | `ctx_thin` | `ctxThin` | zstd 会话日志瘦身（仅供已有 base 的会话使用）：清理目标会话日志开头到其 base marker 之间已被覆盖的内容；保留包含 marker 的那一轮 turn 及之后全部日志；逐帧解压重写并重编号 seq/turn、重映射引用；原日志先备份到该会话 baseDir 同目录（`<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`）；不动 base/meta | `{config, stateDir, sid, sessionsRoot?, activeSids?}` | `{ok, changed, sid, logPath, backupPath, beforeBytes, afterBytes, framesBefore, framesAfter, beforeEvents, afterEvents, removedEvents, markerSeq, cutSeq, keptFromTurn, settingsKept, droppedSystemMessages, keptTurns, hint}` |
+| `ctx_toggle` | `ctxToggle` | 禁用/启用目标会话的上下文替换：disable 把该会话 base/meta 改名加 `_disable` 后缀（下一轮起只透传），enable 去掉后缀恢复；已禁用再禁用/已启用再启用给提示；没有 base 或旧格式停用命名给提示 | `{config, stateDir, sid, action}` | `{ok, action, sid, message, basePath?, metaPath?}` |
+| `ctx_append` | `ctxAppend` | 按 marker 区间把会话日志里的原文追加进 base：旧 marker 那条（含）到新 marker 那条之前（不含）；只取用户原话与 assistant 回复正文，清标签，跳过注入/工具输出/空消息；不改 meta/marker，追加后由模型删改再 `ctx_incr` | `{config, stateDir, sid, sessionsRoot?, oldMarker?, newMarker?}` | `{ok, changed, sid, basePath, oldMarker, newMarker, oldSeq, newSeq, appended, baseBytesBefore, baseBytesAfter, addedBytes, items, hint}` |
 
 说明：
 

@@ -66,7 +66,7 @@ function requireZstd() {
 }
 
 // 逐帧解压：第 0 帧只有一行 header（type=session），其余帧每行一个事件 JSON。
-function decompressLog(logPath) {
+export function decompressLog(logPath) {
   requireZstd()
   const buf = fs.readFileSync(logPath)
   const scan = scanZstdFrames(buf)
@@ -104,7 +104,7 @@ function parseTagParts(marker) {
 // 用基 marker 在日志里找它对应的那条消息：tags state 里有 entry（t 是分配标签的本地时间，带日期和时区），
 // 找不到 entry 时从 marker 的 t（只有时分秒）结合日志末尾时间推日期。优先找真实用户类消息（user / dsh-talk / dsh-onebot），
 // 找不到再放宽到任意 user/message；kind=tool_result 的标签找 tool/result 事件。
-function locateMarker(events, marker, stateDir, sid) {
+export function locateMarker(events, marker, stateDir, sid) {
   const st = loadTagState(stateDir, sid)
   let entry = null
   for (const k of Object.keys(st.entries || {})) {
@@ -128,12 +128,14 @@ function locateMarker(events, marker, stateDir, sid) {
     if (tms > last + 60 * 60 * 1000) tms -= 24 * 60 * 60 * 1000
     kind = 'text'
   }
+  // 标签在「请求经过代理时」分配，消息写入日志的时间可能更早（2026-12-19 实测：醒来先做纸条 19:32:34 写入，标签 19:32:43 分配，差 9 秒），
+  // 所以容差放宽到 120 秒，取时间差最小的候选。
   const pick = (pred) => {
     let best = null
     for (const e of events) {
       if (!e || typeof e.time !== 'number' || !pred(e)) continue
       const diff = Math.abs(e.time - tms)
-      if (diff > 5000) continue
+      if (diff > 120000) continue
       if (!best || diff < best.diff) best = { seq: e.seq, diff }
     }
     return best
@@ -149,7 +151,7 @@ function locateMarker(events, marker, stateDir, sid) {
   return { seq: best.seq, kind }
 }
 
-function findSessionLog(sessionsRoot, sid) {
+export function findSessionLog(sessionsRoot, sid) {
   if (!sessionsRoot) throw new Error('没有配置 sessionsRoot（也不在 DSH_HOME 下），无法找会话日志')
   if (!fs.existsSync(sessionsRoot)) throw new Error('sessionsRoot 不存在：' + sessionsRoot)
   const wanted = new Set([sid, sid.startsWith('session-') ? sid : 'session-' + sid])

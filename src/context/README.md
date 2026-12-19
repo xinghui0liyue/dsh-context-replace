@@ -1,6 +1,6 @@
 # 上下文处理层（context）
 
-两个文件：
+三个文件：
 
 ## rules.mjs（处理规则）
 
@@ -31,4 +31,10 @@ marker 由代理每轮注入标签、`ctx_process` 返回，不再由模型挑�
 - 校验：base 非空、无 BOM、不含 marker、不含行首 `[tool_use` / `[tool_result` 结构字样（行内规则讨论文字不算）；marker 长度 20–60 字；新 marker 与旧 marker 不同。
 - 与 files 联动：若 base 是通过扩展匹配（sid 后缀）找到的，提醒并把文件名校正为规范名。
 - 落盘后回读校验，并自动重置提醒状态与 token 基线。
-- 对外工具：`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`（清单见 `src/tools/README.md`；原 `ctx_marker` 不再对外提供，新旧 marker 由 `ctx_process` 一起返回）。
+- 自动备份：`ctx_init` / `ctx_incr` 提交前把旧 base/meta 备份到 baseDir 同目录（`config.autoBackup` 默认 `true`，可关）；返回带 `backup` 数组。
+- `ctxToggle`（`ctx_toggle` 工具）：`disable` 把会话的 base/meta 改成 `_disable` 后缀（下一轮起只透传），`enable` 去掉后缀恢复；已禁用再禁用/已启用再启用给相应提示；只认新命名 `_disable`（旧格式 `.disabled-`/`.off-` 提示手工改）。
+- 对外工具：`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_toggle`（清单见 `src/tools/README.md`；原 `ctx_marker` 不再对外提供，新旧 marker 由 `ctx_process` 一起返回）。
+
+## append.mjs（ctx_append）
+
+按 marker 区间从会话日志取原文，按段头直接追加进 base：旧 marker 那条消息（含）到新 marker 那条之前（不含）。只取 `user/message`（source.kind 为 user / plugin:dsh-talk / plugin:dsh-onebot）的 text 块和 `assistant/message` 的回复正文；按块跳过 `<system-reminder>` 注入；清掉 `<ctxmark …>` 标签；跳过工具输出、空消息。段头 `--- [seqN] role (时间) ---`。不改 meta/marker（追加后由模型删改判断，再调 `ctx_incr` 提交）。marker 定位复用 `src/extend/thin.mjs` 的 `locateMarker`（读 `state/tags/<sid>.json` 的分配时间，在日志里找 ±5 秒内的事件，找不到 entry 用标签的时分秒推日期）。只支持已有 base 的会话、v4 会话日志（Node 24 内置 zstd）。

@@ -235,29 +235,10 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 
 ## 11. 配置文件（config）
 
-一份配置：默认 `$DSH_HOME/context-replace/config.json`（UTF-8 无 BOM），缺字段补默认，代理每轮热读；`proxy.enabled` 改了要重启 DSH。`stateDir` 为空时取配置同目录的 `state/`。
-
-| 字段 | 默认 | 说明 / 关闭后表现 |
-| --- | --- | --- |
-| `proxy.enabled` | true | **代理是否加载（彻底停用）**。false：不启动代理、baseURL 不指向代理（直连）；改它要重启 DSH |
-| `replace.enabled` | true | **上下文替换功能是否启用（暂时停用）**。false：代理纯透传（不替换/不提醒/不监控），热改不用重启 |
-| `baseDir` | "" | 空：会话工作空间下 `<插件名>_memory/`；非空：指定目录 |
-| `filenameWithSessionName` | true | 文件名是否带会话名（帮用户更快找到 base 文件位置；选中后不建议再改） |
-| `extendMatch` | false | 扩展匹配（默认关；仅过渡用） |
-| `tokenMonitor` | true | 关：彻底不用增量监控/提醒；重开后清零重算 |
-| `nudge` | true | 关：暂停提醒（监控照常累计） |
-| `rulesFile` | "" | 空：内置规则；非空：用户规则文件（此时 `processRule` 无效） |
-| `rulesApplyMode` | `inject` | inject / once / custom（见 §8） |
-| `processRule` | `neutral` | aggressive / neutral / conservative（规则档位） |
-| `proxy.port` | 18900 | 优先端口（见 §12 动态端口） |
-| `proxy.upstream` | `https://api.deepseek.com/anthropic` | 上游地址 |
-| `nudgeGrowthThreshold` | 50000 | 增量 token 阈值 |
-| `nudgeCooldownMin` | 30 | 冷却（按 base mtime） |
-| `nudgeText` / `nudgeTextNoBase` | ""（空用内置） | 两种提醒文案 |
-| `sessionsRoot` | ""（空用 `$DSH_HOME/sessions`） | 会话日志目录 |
-| `stateDir` | ""（空用配置同目录 `state/`） | 状态目录（sessions.json、tokens.json、proxy.json、proxy.log、watchdog.log、tags、nudge） |
-| `watchdog.enabled` / `intervalMs` / `failThreshold` | true / 3000 / 2 | 代理守护：开关、检查间隔、连续失败几次重拉 |
-| `globalSettingsFiles` | `["$DSH_HOME/AGENTS.md"]` | 全局设置文件路径数组；按顺序读取全文放在 base 前面（支持多个文件，支持 `$DSH_HOME` / `$DSH_AGENTS_HOME` / `~` 展开） |
+- 文件：默认 `$DSH_HOME/context-replace/config.json`（UTF-8 无 BOM）；也可用环境变量 `DSH_CONTEXT_REPLACE_CONFIG` 覆盖路径。**不自动生成**：文件不存在时全部用内置默认值，插件照常运行。
+- 生效：缺字段补默认；代理每轮热读，改完下一轮请求生效；只有 `proxy.enabled` 改了要重启 DSH。JSON 写坏或带 BOM 会静默回退成默认值。
+- `stateDir` 为空时取配置同目录的 `state/`。
+- **字段说明统一见 `src/config/README.md`**（唯一说明处）；默认值示例见 `config/config.example.json`。新增或改动字段时，同步更新 `src/config/README.md` 和 `config/config.example.json`。
 
 ## 12. 错误处理与降级：代理就绪与端口
 
@@ -290,3 +271,13 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 - 会话名拿不到时：回退 `<sid>.md` 并写明本次原因，按原因建议开 extendMatch 还是改 `filenameWithSessionName`。
 
 仍待：§12 端口动态的 DSH baseURL 运行期修改可行性（实现前验证）。
+
+## 14. 2026-12-19 晚改动（主人 19:25 定）
+
+1. **替换失败默认报错**：配置 `replace.passThroughOnError`（默认 `false`）。有 base 时找不到 marker、base/meta 损坏、替换处理出错 → 不转发上游，直接返回 HTTP 400 `{type:error, error:{type:'context_replace_error', message:'本会话上下文替换功能异常：…请交由其它会话排查处理，或禁用本会话的上下文替换'}}`，并记 `[ctx] fail … passThrough=…`；设为 `true` 才静默透传（风险：全量未处理上下文发上游，可能上下文爆掉/长时间压缩/丢信息）。
+2. **禁用/启用工具 `ctx_toggle(sid, action)`**：`disable` 把该会话的 base/meta 改名加 `_disable` 后缀（从下一轮起只透传），`enable` 去掉后缀恢复；已禁用再禁用/已启用再启用/无 base/旧格式命名都有提示。实现在 `src/context/process.mjs` 的 `ctxToggle`。
+3. **配置写坏不静默**：`loadConfig` 在 JSON 解析失败/读失败/顶层非对象时设 `cfg.configError`（文件不存在不算错），代理写 `[config] error` 日志（去重），`ctx_process` 返回并输出 `配置警告:` 行，增量提醒末尾附 `[配置警告]`。
+4. **提交前自动备份**：`config.autoBackup`（默认 true）；`ctx_init` / `ctx_incr` 写盘前把旧 base/meta 备份到 baseDir 同目录（命名规范 `原文件名_YYYYMMDD-HHMM.md`，同分钟重复加 `-2` 等），返回 `backup` 文件列表。
+5. **`ctx_append` 工具**（`src/context/append.mjs`）：按 marker 区间（旧 marker 含 → 新 marker 不含）从会话日志取原文追加进 base：只取真实用户类消息的 text 块和 assistant 回复正文、按块跳过 `<system-reminder>`、清 `<ctxmark>` 标签、跳过工具输出与空消息，段头 `--- [seqN] role (时间) ---`；不改 meta/marker，追加后由模型删改再 `ctx_incr`。
+6. **标题取不到回退**：`src/replace/title-fallback.mjs`。标题取不到且目录里有带会话名 base 时：配置文件存在则临时把 `extendMatch` 设为 true（保留其它字段）并写 notice；不存在则不自动建配置，只写异常 notice。notice 由代理附在该会话下一次请求末尾（临时 user 消息，取一次即删），让模型在回复里向用户说明。
+7. 还没做（写进 README「还没做」）：`ctx_thin` 的「关 DSH 时自动瘦身」脚本钩子；多 provider 链路（加载方式配置默认 llm-deepseek + 加载失败换其它链路的配置与日志提示）。

@@ -1,6 +1,6 @@
 # 代理层（proxy）
 
-三个文件：
+四个文件：
 
 - `loader.mjs`：负责自建代理进程的生命周期。随 DSH 启动时拉起代理进程，DSH 退出时结束它；复用已在运行的健康代理；启动失败返回原因（由上层决定回退直连上游）。
 - `proxy.mjs`：本地 HTTP 代理本体，接在 DSH 的 `baseURL` 后面：
@@ -9,7 +9,9 @@
   - 调 replace / reminder 改写 messages，再转发到上游并流式回传。
   - `/models`、`/anthropic/v1/files` 等其它路径原样透传。
   - 动态端口：优先配置端口；被占先健康检查，是本代理就复用，不是就换空闲端口并写 state 与日志。
+  - 调 `replace/tags.mjs` 的 `tagMessages` 给 user 消息注入 marker 标签（先 `alloc:false` 搜旧 marker；命中后从命中位置起给保留区分配标签；无 base 时给全部 user 消息分配）。
 - `endpoint.mjs`：换端口后把 DSH 里 llm-deepseek 的运行时 baseURL 跟到实际代理端口。找到 `ctx.loader.entries()` 里 id=`llm-deepseek`（或 name 含 `dsh-llm-deepseek-api-key`）的条目，调 `entry.update({ config: { ...cfg, baseURL } })`（baseURL 是 volatile，只提交 volatile 值，不重载插件）；只换指向本机回环的地址、保留 pathname；不改磁盘的 cordis.patch.yml（重启后再同步）。entry 未挂好时重试 5 次（每 2 秒）；失败且端口与配置不一致时打 warn。
+- `watchdog.mjs`：代理守护进程，随 DSH 宿主进程存活，定时健康检查、连续失败超过阈值就重新拉起代理（详见下面 §watchdog.mjs）。
 - 不改会话日志。
 - 提醒注入不重置 token 基线；ctx_incr / ctx_init 落盘后才重置基线。
 

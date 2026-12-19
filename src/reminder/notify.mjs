@@ -52,5 +52,30 @@ export function decideNudge({ config, stateDir, sid, files, growth, messages }) 
   const head = mode === 'first' ? (config.nudgeTextNoBase || DEFAULT_NUDGE_FIRST) : (config.nudgeText || DEFAULT_NUDGE_INCR)
   const rules = config.rulesApplyMode === 'inject' ? getRulesText(config) : ''
   const backupNote = backupGuidance(files.dir)
-  return { nudge: true, mode, fp, text: (rules ? head + '\n\n' + rules : head) + '\n\n' + backupNote }
+  const cfgWarn = config.configError ? '\n\n[配置警告] ' + config.configError + '（请检查配置文件：JSON 合法、UTF-8 无 BOM）' : ''
+  return { nudge: true, mode, fp, text: (rules ? head + '\n\n' + rules : head) + '\n\n' + backupNote + cfgWarn }
+}
+
+export function noticePath(stateDir) { return path.join(stateDir, 'notices.json') }
+export function writeNotice(stateDir, sid, text) {
+  let all = {}
+  try { all = JSON.parse(fs.readFileSync(noticePath(stateDir), 'utf8')) || {} } catch {}
+  all[sid] = { text, at: Date.now() }
+  fs.mkdirSync(stateDir, { recursive: true })
+  const p = noticePath(stateDir) + '.tmp-' + process.pid
+  fs.writeFileSync(p, JSON.stringify(all, null, 2), 'utf8')
+  fs.renameSync(p, noticePath(stateDir))
+}
+export function takeNotice(stateDir, sid) {
+  try {
+    const p = noticePath(stateDir)
+    const all = JSON.parse(fs.readFileSync(p, 'utf8')) || {}
+    const n = all[sid]
+    if (!n || !n.text) return ''
+    delete all[sid]
+    const tmp = p + '.tmp-' + process.pid
+    fs.writeFileSync(tmp, JSON.stringify(all, null, 2), 'utf8')
+    fs.renameSync(tmp, p)
+    return String(n.text)
+  } catch { return '' }
 }

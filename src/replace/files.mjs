@@ -34,7 +34,14 @@ export function backupFilename(baseName, stamp) {
   return baseName + '_' + stamp
 }
 export function disabledFilename(baseName) {
+  if (baseName.endsWith('.meta.json')) return baseName.slice(0, -'.meta.json'.length) + '_disable.meta.json'
   return baseName.replace(/\.md$/, '_disable.md')
+}
+// 去掉启用/禁用后缀（只认 _disable；旧格式 .disabled- / .off- 需手工改回）
+export function enabledFilename(name) {
+  if (name.endsWith('_disable.meta.json')) return name.slice(0, -'_disable.meta.json'.length) + '.meta.json'
+  if (name.endsWith('_disable.md')) return name.slice(0, -'_disable.md'.length) + '.md'
+  return name
 }
 export function backupPaths(basePath, stamp) {
   const baseName = path.basename(basePath)
@@ -100,6 +107,7 @@ export function resolveFiles({ config, stateDir, sid }) {
     }
   }
   const disabledEntries = entries.filter((f) => isDisabledFilename(f) && f.includes(sid))
+  disabledEntries.sort((a, b) => (a.endsWith('.md') ? 0 : 1) - (b.endsWith('.md') ? 0 : 1))
   res.closed = disabledEntries.length > 0
   if (res.closed) res.disabledPath = path.join(dir, disabledEntries[0])
   res.isFirst = !res.closed
