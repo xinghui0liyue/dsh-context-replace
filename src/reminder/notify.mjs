@@ -3,8 +3,8 @@ import path from 'node:path'
 import { getRulesText } from '../context/rules.mjs'
 import { backupGuidance } from '../replace/files.mjs'
 
-export const DEFAULT_NUDGE_INCR = '[dsh-context-replace] 这个会话的上下文增量已超过提醒阈值。请做一次上下文增量处理：先调 ctx_process 工具拿新旧 marker 和规则，按规则整理后写回并更新 marker。'
-export const DEFAULT_NUDGE_FIRST = '[dsh-context-replace] 这个会话还没有 base（替换文件）。请做一次上下文初次处理：先调 ctx_process 工具拿新 marker 和规则，按规则把当前上下文整理成 base 并写回。'
+export const DEFAULT_NUDGE_INCR = '[dsh-context-replace] 这个会话的上下文增量已超过提醒阈值。请做一次上下文增量处理：先调 ctx_process 工具拿新旧 marker 和规则，按规则整理后写回并更新 marker。这是顺带的活：处理完不用专门向用户汇报，把用户要的回复或回执照常回清楚。'
+export const DEFAULT_NUDGE_FIRST = '[dsh-context-replace] 这个会话还没有 base（替换文件）。请做一次上下文初次处理：先调 ctx_process 工具拿新 marker 和规则，按规则把当前上下文整理成 base 并写回。这是顺带的活：处理完不用专门向用户汇报，把用户要的回复或回执照常回清楚。'
 
 export function nudgeStatePath(stateDir, sid) { return path.join(stateDir, 'nudge-' + sid + '.json') }
 export function readNudgeState(stateDir, sid) {
