@@ -20,6 +20,7 @@
 - `autoBackupKeep`（默认 `3`）：每次提交备份后，按会话只保留最新 N 份备份（`.md` 与 `.meta.json` 成对删除），超出的最早那份被清掉；`0` 表示不自动删。按每个会话自己的 base 文件名计，不同会话互不影响；只清自动备份命名（`原文件名_YYYYMMDD-HHMM(-k)`）的文件，不碰 `_disable`、`_zstd_` 和其它会话。
 - `autoThin.enabled`（默认 `true`）：关 DSH 时自动瘦身（`ctx_thin` 的脚本钩子）。DSH 正常关闭/退出时插件拉起 `src/extend/auto-thin.mjs`（detached），等 DSH 进程退出后对 `sessionsRoot` 下所有会话里日志体积达到 `autoThin.minBytes` 的、已有 base 的会话逐个瘦身，结果记 `state/auto-thin.log`；被强杀（taskkill /F、Stop-Process -Force）不触发。设 `false` 关闭。
 - `autoThin.minBytes`（默认 `1048576`，即 1MB）：会话日志小于该字节数的不自动瘦身。
+- `autoThin.sids`（默认 `[]`）：只对哪些会话自动瘦身。留空（默认）＝扫描 `sessionsRoot` 下全部会话；填完整 sid 数组（如 `["session-00c9239d-…"]`）＝只处理列表里的会话，其它会话不管（列表里有但找不到日志/base 的记 `no-log` 或按 ctxThin 报错记日志跳过）。
 - `tokenMonitor`（默认 `true`）：关闭后不监控增量 token，增量提醒不会触发；重新开启时从重开后第一次请求的 usage 重新起算（清零）。
 - `nudge`（默认 `true`）：增量提醒开关（暂停用）；监控开着时重新开启会继续提醒。
 

@@ -617,6 +617,10 @@ if (typeof zlib.zstdCompressSync !== 'function') {
     ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
     ok('auto-thin: 日志小于 minBytes 的会话跳过', ar.ok === true && ar.results.some((r) => r.sid === 'session-thin5' && r.skipped === true && r.reason === 'below-min-bytes'))
 
+    autoConfig({ enabled: true, minBytes: 0, sids: ['session-thin5', 'session-nope'] })
+    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
+    ok('auto-thin: autoThin.sids 非空时只处理指定会话', ar.ok === true && ar.results.length === 2 && ar.results.some((r) => r.sid === 'session-thin5') && ar.results.some((r) => r.sid === 'session-nope' && r.reason === 'no-log') && !ar.results.some((r) => r.sid === 'session-thin2' || r.sid === 'session-thin6'))
+
     autoConfig({ enabled: true, minBytes: 0 })
     ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 0, deps: { isAlive: () => true, sleep: async () => {} } })
     ok('auto-thin: 父进程在 waitMs 内没退出就放弃', ar.ok === false && ar.reason === 'timeout' && !fs.existsSync(path.join(thinState, 'auto-thin.lock')))

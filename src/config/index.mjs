@@ -6,7 +6,7 @@ export const DEFAULTS = {
   replace: { enabled: true, passThroughOnError: false },
   autoBackup: true,
   autoBackupKeep: 3,
-  autoThin: { enabled: true, minBytes: 1048576 },
+  autoThin: { enabled: true, minBytes: 1048576, sids: [] },
   baseDir: '',
   filenameWithSessionName: true,
   extendMatch: false,

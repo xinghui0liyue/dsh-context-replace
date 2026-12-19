@@ -60,9 +60,9 @@
 `ctx_thin` 对活跃会话拒绝，所以主会话这种一直在运行的会话平时瘦不了。`auto-thin.mjs` 是「关 DSH 时自动瘦身」的脚本钩子：
 
 - **触发**：DSH 正常关闭/退出时，插件在 `ctx.effect` 的 disposer 和 `process` 的 `exit`/`beforeExit` 里拉起 detached 脚本 `auto-thin.mjs --config <配置> --parent <DSH pid>`（`lib/index.js`）。脚本先等 DSH 进程退出（轮询 500ms，最长 180s，超时记日志放弃），再停 1.5s 让文件句柄释放。
-- **动作**：扫描 `sessionsRoot` 下所有会话目录（目录名即 sid），对日志体积 ≥ `autoThin.minBytes`（默认 1048576 = 1MB）的会话逐个调 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })`（已有 base 的才会瘦；没 base/报错的记日志继续下一个）。
+- **动作**：候选会话 = `autoThin.sids` 非空时就是它列出的 sid，否则扫描 `sessionsRoot` 下所有会话目录（目录名即 sid）；对日志体积 ≥ `autoThin.minBytes`（默认 1048576 = 1MB）的会话逐个调 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })`（已有 base 的才会瘦；没 base/报错的记日志继续下一个）。
 - **记录**：`state/auto-thin.log`（启动、每个会话的结果/错误、`done: thinned=N failed=N total=N` 汇总）；`state/auto-thin.lock` 防重复等待（已有活着的等待实例时直接退出，结束后清理）。
-- **配置**：`autoThin.enabled`（默认 `true`，设 `false` 关闭）、`autoThin.minBytes`（默认 `1048576`）。
+- **配置**：`autoThin.enabled`（默认 `true`，设 `false` 关闭）、`autoThin.minBytes`（默认 `1048576`）、`autoThin.sids`（默认 `[]`＝全部会话；非空＝只对列出的完整 sid 处理，主会话只想瘦某一个时填它即可）。
 - **限制**：
   - 只在**正常关闭/退出** DSH 时触发；被强杀（taskkill /F、Stop-Process -Force、`_restart-dsh.ps1 -Force`、崩溃）不触发。
   - 关 DSH 后脚本要跑一阵（解压、重压日志；主会话 80MB 级需要几秒到几十秒）。**等 `state/auto-thin.log` 出现 `done:` 行再重新打开 DSH**，避免脚本正在改日志时 DSH 又打开了该会话。

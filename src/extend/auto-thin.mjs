@@ -82,8 +82,9 @@ export async function runAutoThin({ configPath, parentPid = 0, waitMs = 180000, 
     }
     const minBytes = Number(cfg.autoThin.minBytes) || 0
     const sessionsRoot = cfg.sessionsRoot || ''
-    const sids = collectSessionIds(sessionsRoot)
-    log(stateDir, '[auto-thin] parent gone, sessions=' + sids.length + ' minBytes=' + minBytes)
+    const configured = Array.isArray(cfg.autoThin.sids) ? cfg.autoThin.sids.map(String).map((x) => x.trim()).filter(Boolean) : []
+    const sids = configured.length ? configured : collectSessionIds(sessionsRoot)
+    log(stateDir, '[auto-thin] parent gone, sessions=' + sids.length + ' minBytes=' + minBytes + (configured.length ? ' only=' + configured.join(',') : ''))
     const results = []
     for (const sid of sids) {
       let logPath = ''

@@ -49,7 +49,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 | `src/context/append.mjs` | ctx_append：按 marker 区间从会话日志取原文按段头追加进 base（清标签、跳过注入与工具输出，不改 meta/marker） |
 | `src/extend/move.mjs` | 会话搬家 ctx_move：把原会话已处理的 base/meta 复制给目标会话并换 marker（覆盖前先备份） |
 | `src/extend/thin.mjs` | zstd 会话日志瘦身 ctx_thin：清理目标会话日志开头到其 base marker 之间已被覆盖的内容（逐帧解压、重编号后写回，先备份） |
-| `src/extend/auto-thin.mjs` | 关 DSH 时自动瘦身钩子：DSH 正常关闭/退出时拉起，等 DSH 进程退出后对日志达到 `autoThin.minBytes` 且有 base 的会话自动调 ctxThin，记录 `state/auto-thin.log` |
+| `src/extend/auto-thin.mjs` | 关 DSH 时自动瘦身钩子：DSH 正常关闭/退出时拉起，等 DSH 进程退出后对日志达到 `autoThin.minBytes` 且有 base 的会话自动调 ctxThin（`autoThin.sids` 可限定只处理指定会话），记录 `state/auto-thin.log` |
 | `src/extend/README.md` | 拓展层：会话搬家、zstd 会话日志瘦身、关 DSH 时自动瘦身、用户拓展使用技巧 |
 | `src/extend/USER-TIPS.md` | 用户可主动利用本功能做什么的技巧与经验 |
 | `src/config/index.mjs` | 配置默认值与加载（热读） |
