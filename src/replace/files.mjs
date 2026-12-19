@@ -20,6 +20,34 @@ export function baseFilename({ sid, title, filenameWithSessionName }) {
 
 export function metaFilename(baseName) { return baseName.replace(/\.md$/, '.meta.json') }
 
+function pad2(n) { return String(n).padStart(2, '0') }
+
+// 备份与禁用文件命名规范：
+// 原文件名.md → 备份 原文件名_YYYYMMDD-HHMM.md；禁用 原文件名_disable.md
+// 原文件名.meta.json → 备份 原文件名_YYYYMMDD-HHMM.meta.json；禁用 原文件名_disable.meta.json
+export function stampLocal(d = new Date()) {
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`
+}
+export function backupFilename(baseName, stamp) {
+  if (baseName.endsWith('.meta.json')) return baseName.slice(0, -'.meta.json'.length) + '_' + stamp + '.meta.json'
+  if (baseName.endsWith('.md')) return baseName.slice(0, -3) + '_' + stamp + '.md'
+  return baseName + '_' + stamp
+}
+export function disabledFilename(baseName) {
+  return baseName.replace(/\.md$/, '_disable.md')
+}
+export function backupPaths(basePath, stamp) {
+  const baseName = path.basename(basePath)
+  const dir = path.dirname(basePath)
+  return [path.join(dir, backupFilename(baseName, stamp)), path.join(dir, backupFilename(metaFilename(baseName), stamp))]
+}
+export function isDisabledFilename(f) {
+  return /_disable(\.meta\.json|\.md)$/.test(f) || f.includes('.disabled-') || f.includes('.off-')
+}
+export function backupGuidance(dir) {
+  return '需要备份 base/meta 时，请备份到目录：' + dir + '（与生效文件同一目录；命名规范：原文件名.md → 原文件名_<YYYYMMDD-HHMM>.md，原文件名.meta.json → 原文件名_<YYYYMMDD-HHMM>.meta.json，例如 会话_20261219-1200.md；不要备份到别的路径。禁用时的命名：原文件名_disable.md 和 原文件名_disable.meta.json）'
+}
+
 export function readSessionsMap(stateDir) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(stateDir, 'sessions.json'), 'utf8'))
@@ -71,7 +99,9 @@ export function resolveFiles({ config, stateDir, sid }) {
       return res
     }
   }
-  res.closed = entries.some((f) => (f.includes('.disabled-') || f.includes('.off-')) && f.includes(sid))
+  const disabledEntries = entries.filter((f) => isDisabledFilename(f) && f.includes(sid))
+  res.closed = disabledEntries.length > 0
+  if (res.closed) res.disabledPath = path.join(dir, disabledEntries[0])
   res.isFirst = !res.closed
   res.reason = res.closed ? 'closed' : 'first'
   return res

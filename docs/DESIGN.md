@@ -54,6 +54,7 @@ DSH 进程
 
 - 有 `x-deepseek-harness-session-id` → 会话 id；缺失 → 匿名，直通（不替换）。
 - `x-deepseek-harness-compact`（压缩请求）→ 跳过替换与提醒。
+- DSH 生成/更新会话标题的内部请求（带同一个 session id、messages 只有一条 user、文本以 `Generate the session title from this JSON array` 或 `Update the session title from this JSON object` 开头）→ 原样透传：不替换、不打标签、不提醒、不记 usage（2026-12-19 修）。
 - 返回 `{ sid, isCompact }`。
 
 ## 4. 替换文件管理（files）
@@ -117,8 +118,9 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 ### 三态
 
 - 有 base + meta → `exists:true, isFirst:false`（增量）。
-- 无 base 且无 `*.disabled-*`/`*.off-*` → `exists:false, isFirst:true`（初次全量）。
-- 无 base 但有 disabled/off 改名文件 → `closed:true`（不提醒、不替换）。
+- 无 base 且无 `*_disable.md`（或旧格式 `*.disabled-*`/`*.off-*`）→ `exists:false, isFirst:true`（初次全量）。
+- 无 base 但有 `_disable`（或旧格式 disabled/off）改名文件 → `closed:true`（不提醒、不替换）。
+- 文件命名规范（2026-12-19 主人定）：生效 `原文件名.md` + `原文件名.meta.json`；备份 `原文件名_YYYYMMDD-HHMM.md` + `原文件名_YYYYMMDD-HHMM.meta.json`（时间在扩展名前，如 `会话_20261219-1200.md`）；禁用 `原文件名_disable.md` + `原文件名_disable.meta.json`。
 
 ## 5. 替换实现（replace）
 
@@ -170,8 +172,8 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 
 ## 7. 增量提醒（notify）
 
-- 触发：`nudge` 且 `tokenMonitor` 且 增长 ≥ 阈值；files 三态允许；距 base mtime ≥ 冷却（`cooldownMin=30`）。
-- 注入：临时在发给上游的 messages 末尾追加一条 user 提醒（不写回会话日志）；按三态选 `nudgeText` / `nudgeTextNoBase`；提醒正文带旧 marker、新 marker 和规则；**注入提醒本身不重置基线**，下一轮 usage 继续累计、仍会提醒；只有 ctx_incr / ctx_init 落盘后（重置监控状态，或 meta.updatedAt 变化触发 baseKey 重置）才以新的 usage 作基线。
+- 触发：`nudge` 且 `tokenMonitor` 且 增长 ≥ 阈值；files 三态允许；距 base mtime ≥ 冷却（`cooldownMin=30`）。**初次全量提醒同样要等增长 ≥ 阈值才发（2026-12-19 主人定：新会话一开始不该收到提醒，到阈值才收到第一次全量提醒）**；无 base 时没有 base mtime，冷却不拦。
+- 注入：临时在发给上游的 messages 末尾追加一条 user 提醒（不写回会话日志）；按三态选 `nudgeText` / `nudgeTextNoBase`；提醒正文带旧 marker、新 marker 和规则，并在末尾带备份目录说明（`需要备份 base/meta 时，请备份到目录：<baseDir>（与生效文件同一目录；命名规范：原文件名.md → 原文件名_<YYYYMMDD-HHMM>.md ...；禁用：原文件名_disable.md ...）`）；**注入提醒本身不重置基线**，下一轮 usage 继续累计、仍会提醒；只有 ctx_incr / ctx_init 落盘后（重置监控状态，或 meta.updatedAt 变化触发 baseKey 重置）才以新的 usage 作基线。
 - **单轮最多提醒一次，怎么判（2026-12-18 定，取最简单的）**：代理记「本轮最后一条不是 tool_result 的 user 消息」的文本指纹；同一指纹只提醒一次。同轮后续步请求的最后一条 user 消息是 tool_result，不视为新一轮、不重复提醒；新轮用户发新消息 → 指纹变 → 可再提醒。不依赖 DSH 内部机制。
 
 ## 8. 上下文处理：规则（context/rules）
@@ -180,36 +182,60 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 
 | 档位 | 含义 |
 | --- | --- |
-| `aggressive` 激进 | 允许对用户原话及 DSH 正文回复进行合并/修改/删除 |
-| `neutral` 中立 | 不允许对用户原话及 DSH 正文回复做合并/修改/删除（只可删改思考/工具调用/工具输出） |
-| `conservative` 保守 | 在 neutral 基础上，增量时不允许修改 base 里已处理过的内容（保缓存，但不修正过期内容） |
+| `aggressive` 激进 | 中立（旧规则基线）+ 本次增量允许对用户消息及 DSH 回复正文做修改/合并/删除（限纯规则类收口，含事实的按事实类原话保留） |
+| `neutral` 中立 | 旧文档正常规则：用户消息和 DSH 回复正文一个字不改（只可删改系统注入、空消息、思考、工具调用、工具输出等） |
+| `conservative` 保守 | 中立 + 增量时不允许修改 base 里已处理过的内容（只追加新段，不修正过期内容） |
 
 - **`rulesFile`（2026-12-18 定）**：默认空 → 用内置规则；非空 → 用用户自己的规则文件。**`rulesFile` 非空时 `processRule` 无效**，以用户自己定的规则为准（写进配置说明）。
 - **`rulesApplyMode`（2026-12-18 定）**：默认 `inject`——每次增量提醒都注入完整规则。提醒与文档里要写：「如果没有修改处理规则的打算，建议改成 `once`；`inject` 改成 `once` 时，已经产生的 base 需要主动修改、把处理规则内容补进去。」`once` = 初次全量时把规则整理进 base 开头，之后不再注入；`custom` = 自行决定加载方式。
-- **规则内容（2026-12-18 晚更新）**：内置规则 = 「怎么做（流程）+ 格式 + 内容规则（三档）」。marker 由代理每轮注入标签、由 `ctx_process` 返回，不再由模型挑选，规则里不再有 marker 介绍 / 选取两节。`rulesFile` 非空时整份用用户自己的文件。处理过程只用工具和 base 文件（增量含旧 marker 那条、不含新 marker 那条）；读 state 下的 tags 文件或 proxy.log 核对标签和替换是否生效属于排障/验证，不进每次处理的步骤。
+- **规则内容（2026-12-18 晚更新，2026-12-19 补总则与三档边界）**：内置规则 = 「怎么做（流程）+ 总则 + 格式 + 内容规则（三档）」。marker 由代理每轮注入标签、由 `ctx_process` 返回，不再由模型挑选，规则里不再有 marker 介绍 / 选取两节。`rulesFile` 非空时整份用用户自己的文件。处理过程只用工具和 base 文件（增量含旧 marker 那条、不含新 marker 那条）；读 state 下的 tags 文件或 proxy.log 核对标签和替换是否生效属于排障/验证，不进每次处理的步骤。自定义规则参考模板见 `docs/RULES-REFERENCE.md`（2026-12-19 补）。增量里旧段能不能改按档位走（激进、中立按内容规则；保守只追加）；「判断在模型、脚本只落盘」「base 是整理稿不是原文镜像」「marker/base 异常先按流程走」「nudge 只是触发提示、状态以工具返回为准」写进总则；「任务还在做只改细节结论」「不要回下次请求再处理」写进对应条目。
+- **2026-12-19 追加补充（激进档实测跑偏后补）**：① 任何档位都不许把 base 整份重写或按主题重新分段，旧段只做段内改或并入目标段，段头编号/role 与原消息保持一致；② 区分「废弃」（取消/推翻/替代，整份清）和「已完成」（只删过程，产出事实照留），过时状态只删被新值取代的旧值；③ 只有纯规则类可收口，含事实的消息按事实类原话保留、不许改写，拿不准按事实类；④ 清理自检：动旧段前能说出每段是什么、为什么删，处理完对旧 base 核每个被删段的去向；⑤ 会变的值只写末段或指到可查处；⑥ first 全量要写机制、开关文件路径和验证方式。同步进 `src/context/rules.mjs` 和 `docs/RULES-REFERENCE.md`。
+- **2026-12-19 15:20 规则基线重构（主人定：三档关系）**：旧文档 §5.2 的正常规则就是中立档；保守 = 中立 + 增量时不修改已处理内容；激进 = 中立 + 本次增量允许对用户消息和 DSH 回复正文做修改、合并、删除。三档共享完整基线：合并/删除/修改定义、可删可压清单（系统注入/四类记忆注入/空消息/思考/工具调用/工具输出/旧 base 回显）、按块过滤、必须留、废弃任务与过时状态、旧段结论、思考语言。旧文档里不再适用的条目改为新插件机制：AGENTS 全文不放 base（代理每轮注入）、marker 由 ctx_process 返回、校验走 ctx_check、`_ctx-apply` 换成 ctx_incr/ctx_init。同步进 `src/context/rules.mjs`、`docs/RULES-REFERENCE.md`、`src/context/README.md`。
+- **2026-12-19 15:55 备份统一 + 恢复 base 的 marker 规则（主人定）**：不新增备份目录配置，备份统一放 baseDir（配置的目录；为空时默认是会话工作空间下的 `dsh-context-replace_memory`）同目录；手动备份、ctx_move 覆盖前备份都走这里。`ctx_process` 返回加 `baseDir`/`backupHint`；nudge 文案末尾追加同样说明（自定义 `nudgeText` 也带）。总则新增：用户要求恢复 base 时，marker 只能用当前上下文还能命中的（保持当前生效 marker 或 ctx_process 的新 marker），不许退回到已被顶掉的旧标签（否则 anchor-not-found、整份历史发上游超窗口）。
+- **2026-12-19 16:29 备份/禁用文件命名规范（主人定）**：原文件名.md 的备份为 原文件名_YYYYMMDD-HHMM.md（时间在扩展名前，如 原文件名_20261219-1200.md），meta 为 原文件名_YYYYMMDD-HHMM.meta.json；禁用为 原文件名_disable.md 和 原文件名_disable.meta.json（旧格式 .disabled- / .off- 仍识别）。`files.mjs` 提供 `stampLocal` / `backupFilename` / `disabledFilename` / `backupPaths` / `isDisabledFilename` / `backupGuidance`；ctx_move 备份改用该规范，ctx_process / nudge 的 backupHint 同步写明规范。
 
 ## 9. 上下文处理：实现（context/process）+ 工具
 
 判断在模型、脚本只落盘（不写按内容匹配的删除规则）。工具清单（2026-12-18 已确认，6 号待看）：
 
-0. `ctx_process`（2026-12-18 晚新增，提供给 DSH）：主动增量/全量处理前调，一次返回模式（first/incr/closed）、旧 marker、新 marker、规则、base/meta 路径与状态。原 `ctx_marker` 不再提供给 DSH，新旧 marker 由 `ctx_process` 一起返回。
-1. `ctx_status`：看当前会话 base/meta/marker、监控与提醒状态、文件名是否需校正。
+0. `ctx_process`（2026-12-18 晚新增，提供给 DSH）：主动增量/全量处理前调，一次返回模式（first/incr/closed）、旧 marker、新 marker、规则、base/meta 路径与状态。原 `ctx_marker` 不再提供给 DSH，新旧 marker 由 `ctx_process` 一起返回。2026-12-19 加可选参数 `processRule`（aggressive / neutral / conservative）：传了就返回对应档位规则并用于本次增量（返回带 `processRule`、`ruleSource`）；不传用配置的 `rulesFile` / `processRule`；`rulesFile` 非空时始终返回自定义规则（`processRule: 'file'`）。工具说明里写明：用户要求主动增量、没有特别指定档位时参数传空；用户明确要求某档位时按用户要求传。
+1. `ctx_status`：看当前会话 base/meta/marker、是否存在、字节数与文件名是否需校正。
 2. `ctx_check`：体检 base/meta（BOM、UTF-8、marker 长度与命中、baseBytes 一致）。
 3. `ctx_init`：初次全量落盘（base 文本/文件 + marker；后缀命名则改名并回报）。
 4. `ctx_incr`：增量落盘（更新后的 base 文本/文件 + 新 marker）。
    - **3、4 落盘成功后内部自动重置该会话的监控基线/提醒状态，不需要调用 6。**
 5. `ctx_move`：会话搬家（后面单独对）。
 6. 重置提醒基线/状态（原 `ctx_reset_nudge`，2026-12-18 定）：**不挂工具**，函数在插件内部保留，供 3、4 落盘后调用；需要手动重置时走内部逻辑/命令行，不给模型工具。
+7. `ctx_thin`（2026-12-19 新增）：zstd 会话日志瘦身，仅供已有 base 的会话；见 §10.1。
 
 落盘要点：base 与 meta 同一次写入（临时文件 + 改名）；UTF-8 无 BOM；写完回读校验、返回字节数；增量时新 marker 必须在旧 marker 之后；后缀匹配改名时一并改名并在回执提醒用户。
 
 ## 10. 会话搬家（migrate）
 
-后面单独对。
+2026-12-19 定：只做场景 1（原会话搬到目标会话），舍弃场景 2（目标会话拉取原会话后补数据）；不加「尽量在目标空闲时搬」的特别处理。实现 `src/extend/move.mjs` → `ctxMove`；工具 `ctx_move(sourceSid, targetSid)`。
+
+- 参数：原会话完整 sid、目标会话完整 sid（都必填；sid 可在 state 下 `sessions.json` 按标题查）。
+- 校验与报错：原会话没有 base/meta → 「原会话尚未进行初次全量上下文处理，无法进行搬家」；目标会话安装插件后没发过消息（没有标签）→ 「目标会话在安装 dsh-context-replace 插件后未发送过最新消息，请发送消息后重试」；同 sid、原会话或目标 base 已停用（`_disable` 或旧格式 `.disabled-` / `.off-`）、任一方拿不到工作目录也报错。
+- 动作：原会话当前 base 原样复制给目标会话；meta 换成目标的 sid / 会话标题 / 目标最新标签；原会话文件与 tags 不动；目标原有 base/meta 先备份到目标 base 目录同目录（`原文件名_YYYYMMDD-HHMM.md` / `.meta.json`）再覆盖；成功后重置目标提醒状态与 token 基线。
+- 返回：`marker`（目标新 marker）、`sourceMarker`、`bytes`、`basePath`/`metaPath`、`backupDir`（目标 base 目录）、`backupFiles`（两个备份文件路径）、`warning`（原会话 meta.marker 之后出现了新的文本用户消息标签 = 原会话还有未处理消息，建议先增量再搬；tool_result 消息的标签不算，标签条目在 tags state 里记 `kind: text / tool_result`）、`hint`（目标旧上下文被已处理的 base 覆盖；原会话 marker 那条本身不在 base 里）。
+- 使用流程（场景 1）：原会话 1) 主动增量一次，防止丢失未处理消息 2) 调 ctx_move 3) 可选：通知目标会话核对搬家结果。
+- 场景 2 舍弃原因：会带出「ctx_incr 同 marker 改 base」「补数据范围含原会话最新那条」「ctx_move 返回原会话新旧 marker / ctx_status 可选 sid」等额外改动，场景 1 已够用。
+
+### 10.1 zstd 会话日志瘦身（ctx_thin，2026-12-19）
+
+实现 `src/extend/thin.mjs` → `ctxThin`；工具 `ctx_thin(sid)`，仅供已有 base 的会话使用，sid 是目标会话的完整 sid（可以不是当前会话）。
+
+- 会话日志：`sessionsRoot\<project>\<sid>\session.v4.jsonl.zstd`，多帧独立 zstd 拼接（第 0 帧只有一行 header，其余每行一个事件；seq 从 0 连续、turn 号从 1 连续；DSH 打开时强制原生 V4 关系校验）。
+- 切点：按 base meta.marker 在 `state\tags\<sid>.json` 找标签分配时间（缺 entry 时用标签时分秒 + 日志末尾时间推日期），在日志里找 5 秒内的真实用户类 user/message（`source.kind` user / plugin:dsh-talk / plugin:dsh-onebot；tool_result 标签找 tool/result 事件）当 marker 消息；取包含它的那个 turn 的 `turn/start`，并把 `turn/start` 之前紧邻的 `agent/inbox/spliced`（该轮收件箱插入 splice）一起纳入 cut，整轮保留（防止半截 turn/step/tool 对破坏关系校验；只保留 turn/start 之后的「移除 splice」会让 DSH 重放报 invalid persisted inbox splice，2026-12-19 测试鱼02 实测）。cut 之前只保留设置类事件（`permission/preset`、`sandbox/mode`、`approval/policy`）放新日志开头。
+- 重写：保留区 seq 从 0 重编号、turn 号从 1 重编号（step 不变），重映射引用字段（surfaceOp 的 startSeq/endSeq、sourceEventSeqs、messageSeqs、shadowedSeqs/shadowedRange、headerSeq、sourceEventSeq、throughSeq、data.turn）；任何引用指回被删前缀 → 报错不写。写前跑轻量关系校验（turn/step、surface 替换、tool 生命周期、title/headerSeq 等引用），事件每 128 条压成一帧（带校验和），header 行原样。
+- 表面合法性（2026-12-19 测试鱼02 实测后补）：裁剪后原 system prompt 头（开头 system/message）被删；若保留区首个表面事件不是 system/message，保留区里的 system/message 会缺受保护头（DSH 报「system/message 之前缺少受保护的首个表面节点」），把这些 system/message 删掉（dropSeqs，返回 droppedSystemMessages）；删它导致引用断开 → 报错不写。
+- 标题保留（2026-12-19 测试鱼02 实测后补）：DSH 取日志里最后一条 `session/title` 当标题；若它落在被清理前缀里、且保留区没有更新的标题，复制到新日志开头（设置之后、turn 之前），`messageSeqs` 清空，返回 `keptTitle`；否则侧栏变「未命名」。
+- 备份：原日志先复制到该会话 baseDir 同目录 `<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`；写后回读校验，失败用备份恢复。不动 base/meta。
+- 限制：没有 base → 报错「该会话还没有 base：瘦身仅供已有 base 的会话使用」；活跃会话（插件层把 `ctx.agents.list()` 的 sid 传给 activeSids）拒绝「该会话当前正在运行或已加载（活跃会话），不能瘦身」；只支持 v4 非 seeded；定位失败 / 跨切点引用 / 关系校验未通过 / 日志尾部有未完整帧 → 报错不写；compaction、end-seed 等开头事件随前缀删除，标题按标题保留规则处理，历史展示以目标会话实际打开验证为准；再次调用（cut 前只有设置事件）返回 changed:false。
 
 ## 11. 配置文件（config）
 
-一份配置（路径待定，如 `<插件数据目录>/config.json`，UTF-8 无 BOM），缺字段补默认，代理每轮热读。
+一份配置：默认 `$DSH_HOME/context-replace/config.json`（UTF-8 无 BOM），缺字段补默认，代理每轮热读；`proxy.enabled` 改了要重启 DSH。`stateDir` 为空时取配置同目录的 `state/`。
 
 | 字段 | 默认 | 说明 / 关闭后表现 |
 | --- | --- | --- |
@@ -225,9 +251,12 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 | `processRule` | `neutral` | aggressive / neutral / conservative（规则档位） |
 | `proxy.port` | 18900 | 优先端口（见 §12 动态端口） |
 | `proxy.upstream` | `https://api.deepseek.com/anthropic` | 上游地址 |
-| `nudge.growthThreshold` | 50000 | 增量 token 阈值 |
-| `nudge.cooldownMin` | 30 | 冷却（按 base mtime） |
-| `nudge.text` / `nudge.textNoBase` | 内置 | 两种提醒文案 |
+| `nudgeGrowthThreshold` | 50000 | 增量 token 阈值 |
+| `nudgeCooldownMin` | 30 | 冷却（按 base mtime） |
+| `nudgeText` / `nudgeTextNoBase` | ""（空用内置） | 两种提醒文案 |
+| `sessionsRoot` | ""（空用 `$DSH_HOME/sessions`） | 会话日志目录 |
+| `stateDir` | ""（空用配置同目录 `state/`） | 状态目录（sessions.json、tokens.json、proxy.json、proxy.log、watchdog.log、tags、nudge） |
+| `watchdog.enabled` / `intervalMs` / `failThreshold` | true / 3000 / 2 | 代理守护：开关、检查间隔、连续失败几次重拉 |
 | `globalSettingsFiles` | `["$DSH_HOME/AGENTS.md"]` | 全局设置文件路径数组；按顺序读取全文放在 base 前面（支持多个文件，支持 `$DSH_HOME` / `$DSH_AGENTS_HOME` / `~` 展开） |
 
 ## 12. 错误处理与降级：代理就绪与端口
@@ -237,7 +266,7 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
   1. 优先用配置端口 `proxy.port`；
   2. 端口被占 → HTTP GET `http://127.0.0.1:<port>/__dsh-ctx/health` 判断是不是本项目已启动的代理：是 → 复用（不重复起）；
   3. 不是（别的程序占了）→ **自动换一个空闲端口**启动代理，把实际端口写进 `state/proxy.json`，日志写清「<port> 被占用、是谁占的、改用 <新端口>」；
-  4. 同时要保证 DSH 请求能过去：DSH 的 baseURL 是 llm-deepseek 的 endpoint 配置。需要让 DSH 跟着换端口——**实现前先验证 DSH 0.3 的 endpoint 能否运行期修改/热读**（设置页里能改 llm-deepseek 端点，说明有配置通道）。若支持：loader 把 baseURL 指到实际端口（换端口后也热改；彻底失败就把 baseURL 指回上游直连，让请求能过去）。若不支持运行期改：退路写进实现说明（配置端口 + 冲突时报错并提示改端口重启；或尝试把 baseURL 切直连同样需要重启——到时再定）。
+  4. 让 DSH 的 baseURL 跟着换端口（2026-12-19 实现，`src/proxy/endpoint.mjs`）：已查实 DSH 0.3.0-rc.2 里 llm-deepseek 的 `baseURL` 是 volatile 字段，adapter 每次请求用 `plainOptions(config)` 现读当前值；`cordis-plugin-loader` 的 `entry.update({ config })` 在除 volatile 外没变时只走 `_commitVolatile()`（`updateVolatile` 更新引用并发 `loader/volatile-update`，不重载插件）。插件在代理就绪后从 `ctx.get('loader')` 的 entries 找到 id=`llm-deepseek`（或 name 含 `dsh-llm-deepseek-api-key`）的条目，调用 `entry.update({ config: { ...cfg, baseURL: 'http://127.0.0.1:<实际端口><原pathname>' } })`。只改运行期、不写 cordis.patch.yml（`loader.update` 才会持久化写盘，不用它）；重启后按配置端口重新分配、插件再同步一次。只换指向本机回环（127.0.0.1 / localhost）的地址，外部 baseURL 不动；entry 还没挂好时每 2 秒重试，最多 5 次；失败且实际端口与配置端口不一致时打 warn 日志，提示释放端口或改配置后重启。**实机实测（2026-12-19 16:55）**：config proxy.port 临时改 18901 重启（cordis.patch.yml 仍写 18900）→ `proxy ready port=18901 pid=8028`、日志 `llm-deepseek 运行时 baseURL 改到 http://127.0.0.1:18901/anthropic（entry llm-deepseek…只改运行期，未写盘）`、proxy.log applied、18900 无监听仍正常对话；测后改回 18900。
 - 上游错误原样回传；不因代理层重试放大请求。
 - 日志目录 `logs/`；状态目录 `state/`。
 

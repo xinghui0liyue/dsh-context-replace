@@ -1,29 +1,44 @@
 # 拓展层（extend）
 
-存放与上下文替换相关的拓展功能，目前规划两块，都还没做，放在后面做：
+存放与上下文替换相关的拓展功能：
 
-## 会话搬家
+## 会话搬家（move.mjs，2026-12-19 已做）
 
-把旧会话的上下文记忆（base / meta）迁到新会话：
+工具 `ctx_move(sourceSid, targetSid)`，只做场景 1（原会话搬到目标会话）：
 
-- 同一份 base 复制 / 改名到新会话；
-- meta 与 marker 按新会话重新确定；不丢已处理的历史。
+- 把原会话已处理好的 base 原样复制给目标会话，meta 换成目标的 sid / 会话标题 / 目标会话最新标签；原会话的文件与 tags 不动。
+- 目标原有 base/meta 先备份到目标 base 目录（与 base 同目录，按命名规范 `原文件名_YYYYMMDD-HHMM.md` / `.meta.json`，如 `目标会话_session-tgt_20261219-1200.md` 和 `目标会话_session-tgt_20261219-1200.meta.json`），再覆盖；覆盖后目标提醒状态与 token 基线重置。`ctx_move` 返回 `backupDir`（该目录）和 `backupFiles`（两个备份文件路径）。
+- 校验与报错：原会话没 base/meta → 「原会话尚未进行初次全量上下文处理，无法进行搬家」；目标会话安装插件后没发过消息（没有标签）→ 「目标会话在安装 dsh-context-replace 插件后未发送过最新消息，请发送消息后重试」；同 sid、原会话或目标 base 已停用、任一方拿不到工作目录也报错。
+- 返回里带 warning：原会话 meta.marker 之后出现了新的文本用户消息标签（tool_result 消息的标签不算，工具调用轮不是未处理消息），建议先让原会话增量再搬。
+- 使用流程（场景 1）：原会话 1) 主动增量一次 2) 调 ctx_move 3) 可选：通知目标会话核对搬家结果。
+- 搬家后目标会话旧上下文被原会话已处理进 base 的内容覆盖；原会话 marker 那条消息本身不在 base 里（按增量约定留在原会话保留区）。不加「尽量在目标空闲时搬」的特别处理。
 
-## zstd 会话日志瘦身
+## zstd 会话日志瘦身（thin.mjs，2026-12-19 已做）
 
-### 背景（来自 2026-12-14 待办）
+工具 `ctx_thin(sid)`：**仅供已有 base 的会话使用**。清理目标会话 zstd 会话日志「开头到该会话 base marker 之间」已经被 base 覆盖的旧内容，保留包含 marker 的那一轮 turn 及之后全部日志。参数 `sid` 是目标会话的完整 sid（可以不是当前会话）。
 
-- 起因：上下文替换只在请求时把旧段换成 base，**会话日志 zstd 本身照样只增不减**。轮数多了以后可能拖慢冷开（整份解压物化）和请求前重建。
-- 现状：主会话的 `session.v4.jsonl.zstd` 持续增长（已从约 6 MB 涨到更大），其他鱼也各有几 MB；还没到要动的程度。
-- 两个方向：
-  - a. 把「按请求替换」迁到「按日志裁剪」：处理时把被 base 覆盖的消息从 zstd 里裁掉。代价是 DSH 界面里那段消息会消失，且是永久删（先备份）。
-  - b. 只裁剪「本来就会被替换掉的那段」：日志瘦身，请求层替换照旧，只是不再存那批早已不发的旧消息。
-- 经验来自 BV1mUCvzBEV2（dsh-message-amend）：多帧 zstd 逐帧解、逐帧写回；按 seq + 事件类型定位消息，不按文本匹配；回合生成中拒写；留还原点；压缩检查点（compaction/summary）要单独同步。
+### 背景
 
-### 对用户要说明的事
+- 上下文替换只在请求时把旧段换成 base，**会话日志 zstd 本身照样只增不减**；瘦身只裁剪「本来就会被替换掉的那段」，请求层替换照旧。被清理的内容在日志里永久消失，只能从备份找回。
+- DSH 会话日志格式（0.3.0-rc.2，v4）：`sessions\<project>\<sid>\session.v4.jsonl.zstd`，多帧独立 zstd 带校验和拼接；第 0 帧只有一行 header（`type=session, version=4, id, cwd, isSeeded, delegationDepth...`），之后每帧若干行事件 JSON；事件 `seq` 从 0 连续，turn 号从 1 连续，关系校验（surface 替换、tool 生命周期、title/headerSeq 等引用）在打开时强制执行。
 
-- 上下文替换功能本身并没有对 zstd 文件做任何改动。通过 zstd 文件仍然能够取到当时的详细信息（不建议——只能通过脚本逐帧匹配来找，代价较高）。
-- 如果使用会话日志瘦身，瘦身时删去的内容就没有办法再取到（先备份再裁）。
+### 做法
+
+1. 用目标会话 base/meta 里的 `meta.marker`：在 `state\tags\<sid>.json` 找该标签的分配时间（找不到 entry 就按标签里的时分秒 + 日志末尾时间推日期），在日志里找该时间 5 秒内的真实用户类 user/message（`source.kind` 为 user / plugin:dsh-talk / plugin:dsh-onebot；`tool_result` 标签找 tool/result 事件）作为 marker 消息。
+2. 切点取包含 marker 消息的那个 turn 的 `turn/start`，并把 `turn/start` 之前紧邻的 `agent/inbox/spliced`（该轮收件箱插入 splice）一起保留（整轮保留，避免半截 turn/step/tool 对破坏关系校验；只留 turn/start 之后的移除 splice 会让 DSH 重放报 invalid persisted inbox splice）；切点之前只保留会话设置事件（`permission/preset`、`sandbox/mode`、`approval/policy`）放新日志最前面。
+3. 保留区重编号：seq 从 0 连续、turn 号从 1 连续（step 不变），同步重映射引用（surfaceOp 的 startSeq/endSeq、sourceEventSeqs、messageSeqs、shadowedSeqs/shadowedRange、headerSeq、sourceEventSeq、throughSeq、data.turn）。任何引用指回被清理前缀 → 报错不写文件。
+   - 表面合法性：裁剪后原 system prompt 头已被删；保留区首个表面事件不是 system/message 时，保留区里的 system/message（系统提示更新）会因缺受保护头被 DSH 拒载，所以要删掉（`droppedSystemMessages`）；被引用时报错不写。
+   - 会话标题：DSH 取最后一条 `session/title` 当标题。若最后一条标题在被清理前缀里、且保留区没有更新的标题，把它复制到新日志开头（会话设置之后、turn 之前），`messageSeqs` 清空，返回 `keptTitle`；保留区已有更新的标题则不动。
+4. 写回前做轻量关系校验；事件每帧 128 条重新压成带校验和的 zstd 帧，header 行原样；原日志先备份到该会话 baseDir 同目录 `<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`；写后回读校验，失败用备份恢复。不动 base/meta。
+
+### 限制与报错
+
+- 没有 base 的会话 → 「该会话还没有 base：瘦身仅供已有 base 的会话使用」；base 被停用不瘦身。
+- 目标会话当前正在运行/已加载（活跃会话，`ctx.agents.list()` 里有它）→ 拒绝「该会话当前正在运行或已加载（活跃会话），不能瘦身：请等该会话休眠或关闭后再试」（活跃会话在 DSH 里有写句柄，直接改磁盘日志会与追加冲突）。
+- 只支持 v4 日志、非 seeded 会话（`header.isSeeded=false`）；seeded 报暂不支持。
+- 定位不到 marker 对应消息、保留区有跨切点引用、关系校验未通过、日志尾部有未完整帧 → 报错不写文件。
+- 开头事件（compaction 记录、`session/end-seed` 等）会随前缀删除；`session/title` 按上面规则保留最后一条；历史展示以目标会话实际打开验证为准。
+- 测试：`node test/run.mjs`（需要带内置 zstd 的 Node 24，DSH 的运行时即可；旧 Node 会跳过该节）。
 
 ## 用户拓展使用技巧
 

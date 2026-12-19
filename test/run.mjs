@@ -11,8 +11,12 @@ import { readTokens, recordUsage, growthOf, resetTokenBaseline, syncTokenMonitor
 import { decideNudge, markNudged } from '../src/reminder/notify.mjs'
 import { getRulesText } from '../src/context/rules.mjs'
 import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess } from '../src/context/process.mjs'
-import { startProxy, healthCheck, INSTANCE } from '../src/proxy/proxy.mjs'
+import { ctxMove } from '../src/extend/move.mjs'
+import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
+import zlib from 'node:zlib'
+import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest } from '../src/proxy/proxy.mjs'
 import { parentAlive } from '../src/proxy/watchdog.mjs'
+import { syncRuntimeBaseURL, runtimeBaseURLFor } from '../src/proxy/endpoint.mjs'
 
 let passed = 0
 function ok(name, cond) { assert.ok(cond, name); passed++; console.log('ok', passed, name) }
@@ -141,7 +145,10 @@ d = decideNudge({ config: cfgN, stateDir, sid: 'session-abc', files: filesOldBas
 ok('nudge: tool_result 结尾不算本轮结束', d.nudge === false && d.reason === 'turn-not-ended')
 const filesFirst = { dir: wd, closed: false, exists: false, isFirst: true, baseMtime: 0 }
 d = decideNudge({ config: cfgN, stateDir, sid: 'session-new', files: filesFirst, growth: 0, messages: nmsgs })
-ok('nudge: 初次全量提醒', d.nudge === true && d.mode === 'first' && d.text.includes('还没有 base'))
+ok('nudge: 初次全量未到阈值不提醒', d.nudge === false && d.reason === 'below-threshold')
+d = decideNudge({ config: cfgN, stateDir, sid: 'session-new', files: filesFirst, growth: 60000, messages: nmsgs })
+ok('nudge: 初次全量到阈值才提醒', d.nudge === true && d.mode === 'first' && d.text.includes('还没有 base'))
+ok('nudge: 提醒里带备份目录和命名规范', d.text.includes('需要备份 base/meta 时，请备份到目录：') && d.text.includes('原文件名_<YYYYMMDD-HHMM>.md') && d.text.includes('原文件名_disable.md'))
 const cfgOff = { ...cfgN, replace: { enabled: false } }
 d = decideNudge({ config: cfgOff, stateDir, sid: 'session-abc', files: filesOldBase, growth: 60000, messages: nmsgs })
 ok('nudge: 替换关闭不提醒', d.nudge === false && d.reason === 'off')
@@ -153,6 +160,11 @@ ok('rules: aggressive 档', getRulesText({ processRule: 'aggressive' }).includes
 ok('rules: conservative 档', getRulesText({ processRule: 'conservative' }).includes('保守'))
 ok('rules: 含怎么做（ctx_process/ctx_incr/ctx_check）', txt.includes('ctx_process') && txt.includes('ctx_incr') && txt.includes('ctx_check') && txt.includes('怎么做'))
 ok('rules: 中立原话不改', txt.includes('一个字不改'))
+ok('rules: 激进档含完整基线（可删可压/必须留/旧段结论）', (() => { const t = getRulesText({ processRule: 'aggressive' }); return t.includes('可以删改的只有') && t.includes('必须留') && t.includes('旧段结论') && t.includes('注入不是独立消息') })())
+ok('rules: 激进=中立+本次增量允许动原话', (() => { const t = getRulesText({ processRule: 'aggressive' }); return t.includes('本次增量允许对用户消息和 DSH 回复正文进行修改、合并、删除') && t.includes('规则类') })())
+ok('rules: 保守=中立+增量不改已处理内容', (() => { const n = getRulesText({ processRule: 'neutral' }), c = getRulesText({ processRule: 'conservative' }); return n.includes('一个字不改') && !n.includes('增量时不允许修改 base 里已经处理过的内容') && c.includes('一个字不改') && c.includes('增量时不允许修改 base 里已经处理过的内容') && c.includes('旧段结论') })())
+ok('rules: 恢复 base 不许回退旧 marker', getRulesText({ processRule: 'aggressive' }).includes('不许把 marker 退回到已被顶掉的旧标签'))
+ok('rules: 备份统一到 baseDir', getRulesText({ processRule: 'neutral' }).includes('原文件名_<YYYYMMDD-HHMM>.md') && getRulesText({ processRule: 'neutral' }).includes('原文件名_disable.md') && getRulesText({ processRule: 'neutral' }).includes('不要备份到别的路径'))
 
 // 8. proxy health
 const pcfg = path.join(tmp, 'proxy-config.json')
@@ -223,6 +235,20 @@ const cfgFile = JSON.parse(fs.readFileSync(e2eCfgPath, 'utf8')); cfgFile.replace
 resp = await post('session-e2e', { model: 'deepseek-flash', stream: false, messages: e2eMessages })
 const passBody = upBodies[upBodies.length - 1].body
 ok('e2e: replace.enabled=false 纯透传', passBody.messages.length === e2eMessages.length && passBody.messages[1].content === '旧消息')
+// 9b. 标题生成请求（DSH 内部）原样透传，不替换、不打标签、不提醒、不记 usage
+cfgFile.replace.enabled = true; fs.writeFileSync(e2eCfgPath, JSON.stringify(cfgFile))
+const titleText = 'Generate the session title from this JSON array of human messages:\n[{"seq":1,"text":"你好"}]'
+ok('title: 识别生成标题请求', isSessionTitleRequest({ messages: [{ role: 'user', content: titleText }] }) === true)
+ok('title: 识别更新标题请求', isSessionTitleRequest({ messages: [{ role: 'user', content: 'Update the session title from this JSON object:\n{"currentTitle":"a","messages":[]}' }] }) === true)
+ok('title: 普通消息不算标题请求', isSessionTitleRequest({ messages: [{ role: 'user', content: '你好' }] }) === false)
+resp = await post('session-title-new', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: titleText }] }] })
+const sentTitle = upBodies[upBodies.length - 1].body
+ok('e2e: 标题生成请求原样透传', resp.status === 200 && sentTitle.messages.length === 1 && sentTitle.messages[0].content[0].text === titleText)
+ok('e2e: 标题生成请求不记 usage', !(readTokens(e2eState)['session-title-new']))
+// 9c. 新会话（没有 base）首轮未到阈值，不注入初次全量提醒
+resp = await post('session-fresh', { model: 'deepseek-flash', stream: false, messages: [{ role: 'user', content: [{ type: 'text', text: '新会话第一条消息' }] }] })
+const sentFresh = upBodies[upBodies.length - 1].body
+ok('e2e: 新会话首轮不注入初次提醒', resp.status === 200 && sentFresh.messages.length === 1 && !JSON.stringify(sentFresh.messages).includes('这个会话还没有 base'))
 if (e2eProxy.server) await new Promise((res) => e2eProxy.server.close(res))
 await new Promise((res) => upSrv.close(res))
 
@@ -238,6 +264,7 @@ const tmsgs = [
 const tm = tagMessages(tmsgs, st1, { alloc: true })
 ok('tags: 文本消息前置标签', tm.tagged[0].content[0].text.startsWith('<ctxmark ') && !tmsgs[0].content[0].text.startsWith('<ctxmark'))
 ok('tags: tool_result 消息追加标签 text 块', tm.tagged[1].content.some((b) => b && b.type === 'text' && b.text.startsWith('<ctxmark ')))
+ok('tags: 记录消息 kind（text / tool_result）', st1.entries['0'].kind === 'text' && st1.entries['1'].kind === 'tool_result')
 ok('tags: 纯 tool_use 的 assistant 不加标签', tm.tagged[2] === tmsgs[2])
 ok('tags: 带文本的 assistant 也不加标签', tm.tagged[3] === tmsgs[3])
 ok('tags: 标签格式含插件名+时间+序号', /^<ctxmark p="dsh-context-replace" t="\d{2}:\d{2}:\d{2}">\d{4,}<\/ctxmark>$/.test(st1.entries['0'].tag) && [...st1.entries['0'].tag].length <= 60)
@@ -274,8 +301,230 @@ ctxInit({ config: pcfgO, stateDir: pstate, sid: 'session-p', baseText: '## base\
 pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p' })
 ok('ctx_process: incr 模式返回旧 marker 与新 marker', pinfo.ok === true && pinfo.mode === 'incr' && pinfo.oldMarker.includes('0000') && pinfo.newMarker.includes('0001') && pinfo.baseBytes > 0 && pinfo.basePath.endsWith('session-p.md'))
 ok('ctx_process: 规则含怎么做和内容规则', pinfo.rules.includes('怎么做') && pinfo.rules.includes('内容规则（中立）'))
-const pclosed = path.join(pwd, 'dsh-context-replace_memory'); fs.renameSync(path.join(pclosed, 'P测试_session-p.md'), path.join(pclosed, 'P测试_session-p.md.disabled-20261218'))
+ok('ctx_process: 返回带 baseDir 和备份提示', pinfo.baseDir === path.dirname(pinfo.basePath) && pinfo.backupHint.includes('备份到目录') && pinfo.backupHint.includes(pinfo.baseDir) && pinfo.backupHint.includes('原文件名_<YYYYMMDD-HHMM>.md'))
+pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p', processRule: 'aggressive' })
+ok('ctx_process: 传 processRule=aggressive 返回激进档规则', pinfo.rules.includes('内容规则（激进）') && pinfo.processRule === 'aggressive' && pinfo.ruleSource === 'tier')
+pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p', processRule: 'conservative' })
+ok('ctx_process: 传 processRule=conservative 返回保守档规则', pinfo.rules.includes('内容规则（保守）') && pinfo.processRule === 'conservative')
+pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p', processRule: '' })
+ok('ctx_process: 档位传空用配置规则', pinfo.rules.includes('内容规则（中立）') && pinfo.processRule === 'neutral')
+assert.throws(() => ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p', processRule: 'bogus' }), /未知档位/)
+passed++; console.log('ok', passed, 'ctx_process: 未知档位报错')
+const rfile = path.join(pdir, 'my-rules.md'); fs.writeFileSync(rfile, '## 我的自定义规则\n内容')
+pinfo = ctxProcess({ config: { ...pcfgO, rulesFile: rfile }, stateDir: pstate, sid: 'session-p', processRule: 'aggressive' })
+ok('ctx_process: rulesFile 优先于档位', pinfo.rules.includes('我的自定义规则') && pinfo.processRule === 'file' && pinfo.ruleSource === 'file')
+const pclosed = path.join(pwd, 'dsh-context-replace_memory'); fs.renameSync(path.join(pclosed, 'P测试_session-p.md'), path.join(pclosed, 'P测试_session-p_disable.md')); fs.renameSync(path.join(pclosed, 'P测试_session-p.meta.json'), path.join(pclosed, 'P测试_session-p_disable.meta.json'))
 pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p' })
-ok('ctx_process: closed 时提示不重建', pinfo.ok === false && pinfo.mode === 'closed' && pinfo.hint.includes('不要重建'))
+ok('ctx_process: _disable 命名可识别为 closed 且提示不重建', pinfo.ok === false && pinfo.mode === 'closed' && pinfo.hint.includes('不要重建') && String(pinfo.disabledPath || '').endsWith('P测试_session-p_disable.md'))
+fs.renameSync(path.join(pclosed, 'P测试_session-p_disable.md'), path.join(pclosed, 'P测试_session-p_disable.md.disabled-20261218'))
+pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p' })
+ok('ctx_process: 旧格式 .disabled- 仍识别为 closed', pinfo.ok === false && pinfo.mode === 'closed')
+
+// 13. ctx_move 会话搬家（场景 1）
+const mdir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-move-'))
+const mwd = path.join(mdir, 'wd'); fs.mkdirSync(mwd, { recursive: true })
+const mstate = path.join(mdir, 'state'); fs.mkdirSync(mstate, { recursive: true })
+fs.writeFileSync(path.join(mstate, 'sessions.json'), JSON.stringify({
+  'session-src': { title: '源会话', cwd: mwd },
+  'session-tgt': { title: '目标会话', cwd: mwd },
+  'session-none': { title: '无base', cwd: mwd },
+  'session-notag': { title: '无标签', cwd: mwd },
+  'session-tgt2': { title: '目标2', cwd: mwd },
+}))
+const mcfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: '' }
+const srcBase = '## base\n\n源会话整理稿内容，足够长一点用于校验四十个字应该在这里吧。'
+const srcMarker = '<ctxmark p="dsh-context-replace" t="10:00:00">0001</ctxmark>'
+const srcTag2 = '<ctxmark p="dsh-context-replace" t="10:05:00">0002</ctxmark>'
+ctxInit({ config: mcfg, stateDir: mstate, sid: 'session-src', baseText: srcBase, marker: srcMarker })
+saveTagState(mstate, 'session-src', { next: 2, entries: { '0': { tag: srcMarker, t: '2026-12-19T10:00:00+08:00' } }, order: ['0'] })
+const tgtTag = '<ctxmark p="dsh-context-replace" t="11:00:00">0009</ctxmark>'
+saveTagState(mstate, 'session-tgt', { next: 10, entries: { '0': { tag: tgtTag, t: '2026-12-19T11:00:00+08:00' } }, order: ['0'] })
+let mv = ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-tgt' })
+ok('ctx_move: 搬家成功', mv.ok === true && mv.marker === tgtTag && mv.sourceMarker === srcMarker && mv.bytes === Buffer.byteLength(srcBase))
+const tgtBasePath = path.join(mwd, 'dsh-context-replace_memory', '目标会话_session-tgt.md')
+ok('ctx_move: 目标 base 等于源 base', fs.readFileSync(tgtBasePath, 'utf8') === srcBase)
+const tgtMeta = JSON.parse(fs.readFileSync(tgtBasePath.replace(/\.md$/, '.meta.json'), 'utf8'))
+ok('ctx_move: 目标 meta 换 sid / 标题 / 新 marker', tgtMeta.sid === 'session-tgt' && tgtMeta.marker === tgtTag && tgtMeta.sessionName === '目标会话' && tgtMeta.baseBytes === Buffer.byteLength(srcBase))
+ok('ctx_move: 原会话文件未动', fs.readFileSync(path.join(mwd, 'dsh-context-replace_memory', '源会话_session-src.md'), 'utf8') === srcBase)
+ok('ctx_move: 原会话已处理到最新且目标无旧 base 时无 warning/backup', mv.warning === '' && mv.backupDir === '')
+// 目标已有 base：覆盖前先备份、提醒状态与基线重置
+const tgtOld = '## 目标旧 base\n\n目标会话原来的 base 内容，用来确认搬家前会先备份。'
+ctxInit({ config: mcfg, stateDir: mstate, sid: 'session-tgt', baseText: tgtOld, marker: tgtTag })
+recordUsage(mstate, 'session-tgt', 5000)
+fs.writeFileSync(path.join(mstate, 'nudge-session-tgt.json'), JSON.stringify({ fp: 'x', at: 1 }))
+const tgtTagNew = '<ctxmark p="dsh-context-replace" t="11:10:00">0010</ctxmark>'
+saveTagState(mstate, 'session-tgt', { next: 11, entries: { '0': { tag: tgtTag, t: '2026-12-19T11:00:00+08:00' }, '1': { tag: tgtTagNew, t: '2026-12-19T11:10:00+08:00' } }, order: ['0', '1'] })
+mv = ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-tgt' })
+ok('ctx_move: 已有旧 base 时先备份再覆盖', mv.ok === true && !!mv.backupDir && mv.backupDir === path.dirname(tgtBasePath) && Array.isArray(mv.backupFiles) && mv.backupFiles.length === 2 && fs.existsSync(mv.backupFiles[0]) && fs.readFileSync(mv.backupFiles[0], 'utf8') === tgtOld && fs.readFileSync(tgtBasePath, 'utf8') === srcBase)
+ok('ctx_move: 备份文件按 原文件名_YYYYMMDD-HHMM 命名', /^目标会话_session-tgt_\d{8}-\d{4}\.md$/.test(path.basename(mv.backupFiles[0])) && /^目标会话_session-tgt_\d{8}-\d{4}\.meta\.json$/.test(path.basename(mv.backupFiles[1])))
+ok('ctx_move: 目标提醒状态与 token 基线已重置', !(readTokens(mstate)['session-tgt']) && !fs.existsSync(path.join(mstate, 'nudge-session-tgt.json')))
+// 原会话 meta.marker 之后有更新的标签 → warning
+saveTagState(mstate, 'session-src', { next: 3, entries: { '0': { tag: srcMarker, t: '2026-12-19T10:00:00+08:00' }, '1': { tag: srcTag2, t: '2026-12-19T10:05:00+08:00' } }, order: ['0', '1'] })
+mv = ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-tgt' })
+ok('ctx_move: 原会话还有未处理消息时给 warning', mv.ok === true && mv.warning.includes('未处理消息') && mv.warning.includes(srcTag2))
+saveTagState(mstate, 'session-src', { next: 3, entries: { '0': { tag: srcMarker, t: '2026-12-19T10:00:00+08:00', kind: 'text' }, '1': { tag: srcTag2, t: '2026-12-19T10:05:00+08:00', kind: 'tool_result' } }, order: ['0', '1'] })
+mv = ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-tgt' })
+ok('ctx_move: marker 之后只有 tool_result 消息的新标签时不报 warning', mv.ok === true && mv.warning === '')
+saveTagState(mstate, 'session-src', { next: 3, entries: { '0': { tag: srcMarker, t: '2026-12-19T10:00:00+08:00', kind: 'text' }, '1': { tag: srcTag2, t: '2026-12-19T10:05:00+08:00', kind: 'text' } }, order: ['0', '1'] })
+// 报错分支
+assert.throws(() => ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-none', targetSid: 'session-tgt' }), /尚未进行初次全量上下文处理，无法进行搬家/)
+passed++; console.log('ok', passed, 'ctx_move: 原会话没 base 报错')
+assert.throws(() => ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-notag' }), /未发送过最新消息，请发送消息后重试/)
+passed++; console.log('ok', passed, 'ctx_move: 目标会话没标签报错')
+assert.throws(() => ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-src' }), /同一个会话/)
+passed++; console.log('ok', passed, 'ctx_move: 同 sid 报错')
+assert.throws(() => ctxMove({ config: mcfg, stateDir: mstate, sourceSid: '', targetSid: 'session-tgt' }), /都必填/)
+passed++; console.log('ok', passed, 'ctx_move: 缺参数报错')
+const srcBasePath = path.join(mwd, 'dsh-context-replace_memory', '源会话_session-src.md')
+const srcMetaPath = srcBasePath.replace(/\.md$/, '.meta.json')
+fs.renameSync(srcBasePath, srcBasePath + '.disabled-20261219'); fs.renameSync(srcMetaPath, srcMetaPath + '.disabled-20261219')
+assert.throws(() => ctxMove({ config: mcfg, stateDir: mstate, sourceSid: 'session-src', targetSid: 'session-tgt' }), /已被停用/)
+passed++; console.log('ok', passed, 'ctx_move: 原会话 base 停用时报错')
+fs.renameSync(srcBasePath + '.disabled-20261219', srcBasePath); fs.renameSync(srcMetaPath + '.disabled-20261219', srcMetaPath)
+
+// 14. 端口动态切换：llm-deepseek 运行时 baseURL 同步
+let epUpdates = []
+const epEntry = {
+  options: { id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key', config: { baseURL: 'http://127.0.0.1:18900/anthropic', thinking: 'enabled' } },
+  update(o) { epUpdates.push(o); this.options.config = o.config; return Promise.resolve() },
+}
+const epLoader = { entries: function* () { yield epEntry } }
+let ep = syncRuntimeBaseURL(epLoader, 18901)
+ok('endpoint: 端口变化时改 llm-deepseek 运行时 baseURL（保留 pathname 与其它字段）', ep.ok && ep.changed && ep.url === 'http://127.0.0.1:18901/anthropic' && epUpdates.length === 1 && epUpdates[0].config.baseURL === 'http://127.0.0.1:18901/anthropic' && epUpdates[0].config.thinking === 'enabled' && epUpdates[0].config.baseURL !== undefined && epEntry.options.id === 'llm-deepseek')
+ep = syncRuntimeBaseURL(epLoader, 18901)
+ok('endpoint: 端口一致时不重复改', ep.ok && !ep.changed && epUpdates.length === 1)
+ep = syncRuntimeBaseURL({ entries: function* () { yield { options: { id: 'llm-deepseek', config: { baseURL: 'https://api.deepseek.com/anthropic' } }, update() {} } } }, 18901)
+ok('endpoint: 外部 baseURL 不改', ep.ok === false && ep.reason === 'external-baseurl')
+ep = syncRuntimeBaseURL({ entries: function* () {} }, 18901)
+ok('endpoint: 找不到 entry 返回 no-entry', ep.ok === false && ep.reason === 'no-entry')
+eq('endpoint: runtimeBaseURLFor 保留路径与处理默认端口', runtimeBaseURLFor('http://127.0.0.1:18900/anthropic', 18900), { ok: true, changed: false, url: 'http://127.0.0.1:18900/anthropic' })
+
+// 15. zstd 会话日志瘦身 ctx_thin
+if (typeof zlib.zstdCompressSync !== 'function') {
+  console.log('SKIP zstd thin tests (当前 node 不支持内置 zstd，请用 DSH 的 node 24 运行)')
+} else {
+  const thinDir = path.join(os.tmpdir(), 'dsh-ctx-thin-' + process.pid)
+  fs.rmSync(thinDir, { recursive: true, force: true })
+  const thinWd = path.join(thinDir, 'wd'); fs.mkdirSync(thinWd, { recursive: true })
+  const thinState = path.join(thinDir, 'state'); fs.mkdirSync(thinState, { recursive: true })
+  const thinSessions = path.join(thinDir, 'sessions')
+  const thinLogDir = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin')
+  fs.mkdirSync(thinLogDir, { recursive: true })
+  fs.writeFileSync(path.join(thinState, 'sessions.json'), JSON.stringify({
+    'session-thin': { title: '瘦身会话', cwd: thinWd },
+    'session-thin2': { title: '瘦身会话2', cwd: thinWd },
+    'session-thin3': { title: '瘦身会话3', cwd: thinWd },
+    'session-thin4': { title: '瘦身会话4', cwd: thinWd },
+  }))
+  const thinCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: thinSessions }
+  const thinMarker = '<ctxmark p="dsh-context-replace" t="11:20:00">0100</ctxmark>'
+  const thinBase = '## 瘦身测试 base\n\n这是 base 内容，足够长用于自检。'
+  ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin', baseText: thinBase, marker: thinMarker })
+  saveTagState(thinState, 'session-thin', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+  const tagT = Date.parse('2026-12-19T11:20:00+08:00')
+  const mkLog = (crossRef) => {
+    let seq = 0
+    const ev = (type, data, extra = {}, timeOverride) => ({ seq: seq++, type, time: timeOverride !== undefined ? timeOverride : tagT - 60000 + seq * 1000, data, ...extra })
+    const arr = [
+      ev('permission/preset', { preset: 'standard' }),
+      ev('sandbox/mode', { mode: 'full-access' }),
+      ev('approval/policy', { policy: 'never' }),
+      ev('turn/start', { turn: 1 }),
+      ev('step/start', { turn: 1, step: 1 }),
+      ev('user/message', { id: 'u1', role: 'user', content: [{ type: 'text', text: '旧用户消息' }], source: { kind: 'user' } }, { surfaceOp: 'append' }),
+      ev('assistant/message', { turn: 1, step: 1, message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: '旧回复' }] }, usage: {} }, { surfaceOp: 'append' }),
+      ev('step/end', { turn: 1, step: 1 }),
+      ev('turn/end', { turn: 1 }),
+      ev('turn/start', { turn: 2 }),
+      ev('step/start', { turn: 2, step: 1 }),
+      ev('user/message', { id: 'u2', role: 'user', content: [{ type: 'text', text: '这一轮是 marker 所在的用户消息' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, tagT - 800),
+      ev('user/message', { id: 'u2i', role: 'user', content: [{ type: 'text', text: 'runtime' }], source: { kind: 'runtime-context' } }, { surfaceOp: 'append' }),
+      ev('request/header', { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } }, reason: 'resume' }),
+      ev('developer/message', { turn: 2, step: 1, headerSeq: 13, message: { role: 'developer', source: { kind: 'tool-registry' }, content: [{ type: 'text', text: '工具变更' }] } }, { surfaceOp: 'append' }),
+      ev('assistant/message', { turn: 2, step: 1, message: { id: 'a2', role: 'assistant', content: [{ type: 'text', text: '第二轮回复' }] }, usage: {} }, { surfaceOp: 'append' }),
+      ev('step/end', { turn: 2, step: 1 }),
+      ev('turn/end', { turn: 2 }),
+      ev('turn/start', { turn: 3 }),
+      ev('step/start', { turn: 3, step: 1 }),
+      ev('user/message', { id: 'u3', role: 'user', content: [{ type: 'text', text: '更晚的消息' }], source: { kind: 'user' } }, { surfaceOp: 'append', sourceEventSeqs: crossRef ? [5] : [11] }),
+      ev('assistant/message', { turn: 3, step: 1, message: { id: 'a3', role: 'assistant', content: [{ type: 'text', text: '第三轮回复' }] }, usage: {} }, { surfaceOp: 'append' }),
+      ev('step/end', { turn: 3, step: 1 }),
+      ev('turn/end', { turn: 3 }),
+    ]
+    return arr
+  }
+  const writeZstdLog = (logPath, header, events) => {
+    const opts = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }
+    const frames = [zlib.zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n', 'utf8'), opts)]
+    for (let i = 0; i < events.length; i += 4) frames.push(zlib.zstdCompressSync(Buffer.from(events.slice(i, i + 4).map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8'), opts))
+    fs.writeFileSync(logPath, Buffer.concat(frames))
+  }
+  const readZstdLog = (logPath) => {
+    const buf = fs.readFileSync(logPath); const scan = scanLogFrames(buf)
+    const texts = scan.frames.map((f) => zlib.zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'))
+    const lines = texts.map((t) => t.split('\n').filter(Boolean))
+    return { header: JSON.parse(lines[0][0]), events: lines.slice(1).flat().map((l) => JSON.parse(l)) }
+  }
+  const thinHeader = { type: 'session', version: 4, id: 'session-thin', createdAt: 1, cwd: thinWd, isSeeded: false, delegationDepth: 0 }
+  const logPath = path.join(thinLogDir, 'session.v4.jsonl.zstd')
+  writeZstdLog(logPath, thinHeader, mkLog(false))
+  const oldBytes = fs.readFileSync(logPath)
+  const thinBasePath = path.join(thinWd, 'dsh-context-replace_memory', '瘦身会话_session-thin.md')
+  const thinBaseRaw = fs.readFileSync(thinBasePath)
+  const thinMetaRaw = fs.readFileSync(thinBasePath.replace(/\.md$/, '.meta.json'))
+  let tr = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin', activeSids: [] })
+  ok('ctx_thin: 瘦身成功', tr.ok && tr.changed && tr.cutSeq === 9 && tr.keptFromTurn === 2 && tr.settingsKept === 3)
+  ok('ctx_thin: 备份到 baseDir 同目录且内容等于原日志', !!tr.backupPath && path.dirname(tr.backupPath) === path.dirname(thinBasePath) && /_zstd_\d{8}-\d{4}\.zstd$/.test(path.basename(tr.backupPath)) && Buffer.compare(fs.readFileSync(tr.backupPath), oldBytes) === 0)
+  const nl = readZstdLog(logPath)
+  ok('ctx_thin: 新日志 header 保留、seq 从 0 连续', nl.header.version === 4 && nl.header.id === 'session-thin' && nl.events.every((e, i) => e.seq === i))
+  ok('ctx_thin: 开头保留会话设置事件、事件数正确', nl.events[0].type === 'permission/preset' && nl.events[1].type === 'sandbox/mode' && nl.events[2].type === 'approval/policy' && nl.events.length === 18)
+  ok('ctx_thin: 从 marker 所在 turn 开始（turn 重编号为 1）', nl.events[3].type === 'turn/start' && nl.events[3].data.turn === 1 && nl.events[5].type === 'user/message' && nl.events[5].data.content[0].text.includes('marker'))
+  ok('ctx_thin: turn/step 同步重编号', nl.events[9].data.turn === 1 && nl.events[9].data.step === 1 && nl.events[12].data.turn === 2 && nl.events[13].data.turn === 2)
+  ok('ctx_thin: headerSeq 与 sourceEventSeqs 引用重映射', nl.events[8].type === 'developer/message' && nl.events[8].data.headerSeq === 7 && nl.events[7].type === 'request/header' && JSON.stringify(nl.events[14].sourceEventSeqs) === '[5]')
+  ok('ctx_thin: base/meta 未动', Buffer.compare(fs.readFileSync(thinBasePath), thinBaseRaw) === 0 && Buffer.compare(fs.readFileSync(thinBasePath.replace(/\.md$/, '.meta.json')), thinMetaRaw) === 0)
+  const tr2 = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin', activeSids: [] })
+  ok('ctx_thin: 再次调用不重复瘦身', tr2.ok && tr2.changed === false)
+  assert.throws(() => ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin', activeSids: ['session-thin'] }), /正在运行/)
+  passed++; console.log('ok', passed, 'ctx_thin: 活跃会话拒绝')
+  assert.throws(() => ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin2', activeSids: [] }), /还没有 base/)
+  passed++; console.log('ok', passed, 'ctx_thin: 没有 base 的会话拒绝')
+  const thinLogDir2 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin2'); fs.mkdirSync(thinLogDir2, { recursive: true })
+  ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin2', baseText: thinBase, marker: thinMarker })
+  saveTagState(thinState, 'session-thin2', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+  const logPath2 = path.join(thinLogDir2, 'session.v4.jsonl.zstd')
+  writeZstdLog(logPath2, { ...thinHeader, id: 'session-thin2' }, mkLog(true))
+  const crossBefore = fs.readFileSync(logPath2)
+  assert.throws(() => ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin2', activeSids: [] }), /指向被清理前缀/)
+  passed++; console.log('ok', passed, 'ctx_thin: 保留区跨引用时报错')
+  ok('ctx_thin: 报错时不改日志', Buffer.compare(fs.readFileSync(logPath2), crossBefore) === 0)
+  // 保留区首表面不是 system/message 时，保留区里的 system/message（system-prompt 更新）要删掉，否则 DSH 校验报缺受保护头
+  const thinLogDir3 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin3'); fs.mkdirSync(thinLogDir3, { recursive: true })
+  ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin3', baseText: thinBase, marker: thinMarker })
+  saveTagState(thinState, 'session-thin3', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+  const ev3 = mkLog(false)
+  ev3.splice(21, 0, { seq: 0, type: 'system/message', time: tagT, data: { turn: 3, step: 1, message: { role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: '系统更新' }] } }, surfaceOp: 'append' })
+  ev3.forEach((e, i) => { e.seq = i })
+  const logPath3 = path.join(thinLogDir3, 'session.v4.jsonl.zstd')
+  writeZstdLog(logPath3, { ...thinHeader, id: 'session-thin3' }, ev3)
+  const tr3 = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin3', activeSids: [] })
+  ok('ctx_thin: 保留区非首个表面的 system/message 被删掉后校验通过', tr3.ok && tr3.changed && tr3.droppedSystemMessages === 1)
+  const nl3 = readZstdLog(logPath3)
+  ok('ctx_thin: 新日志里不再有非首表面 system/message', !nl3.events.some((e) => e.type === 'system/message') && nl3.events.every((e, i) => e.seq === i))
+  // 会话标题保留：被清理前缀里最后一条 session/title 要复制到新日志开头，否则瘦身后标题变「未命名」
+  const thinLogDir4 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin4'); fs.mkdirSync(thinLogDir4, { recursive: true })
+  ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin4', baseText: thinBase, marker: thinMarker })
+  saveTagState(thinState, 'session-thin4', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+  const ev4 = mkLog(false)
+  ev4.splice(3, 0, { seq: 0, type: 'session/title', time: tagT - 30000, data: { title: '瘦身前的标题', messageSeqs: [], source: { kind: 'user' } } })
+  ev4.forEach((e, i) => { e.seq = i })
+  const hIdx4 = ev4.findIndex((e) => e.type === 'request/header')
+  for (const e of ev4) if (e.type === 'developer/message' && e.data && typeof e.data.headerSeq === 'number') e.data.headerSeq = hIdx4
+  const logPath4 = path.join(thinLogDir4, 'session.v4.jsonl.zstd')
+  writeZstdLog(logPath4, { ...thinHeader, id: 'session-thin4' }, ev4)
+  const tr4 = ctxThin({ config: thinCfg, stateDir: thinState, sessionsRoot: thinSessions, sid: 'session-thin4', activeSids: [] })
+  ok('ctx_thin: 被清理前缀里的 session/title 被保留', tr4.ok && tr4.changed && tr4.keptTitle === '瘦身前的标题')
+  const nl4 = readZstdLog(logPath4)
+  ok('ctx_thin: 标题事件在设置之后、turn 开始之前，messageSeqs 清空', nl4.events[3].type === 'session/title' && nl4.events[3].data.title === '瘦身前的标题' && Array.isArray(nl4.events[3].data.messageSeqs) && nl4.events[3].data.messageSeqs.length === 0 && nl4.events[4].type === 'turn/start')
+}
 
 console.log('ALL PASS', passed)

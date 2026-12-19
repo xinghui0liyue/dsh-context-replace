@@ -44,6 +44,18 @@ function readBody(req, limit = 128 * 1024 * 1024) {
   })
 }
 
+// DSH 内部生成/更新会话标题的请求：只有一条 user 消息，文本以固定前缀开头（带同一个 session id）。
+export function isSessionTitleRequest(body) {
+  const msgs = body && Array.isArray(body.messages) ? body.messages : null
+  if (!msgs || msgs.length !== 1) return false
+  const m = msgs[0]
+  if (!m || m.role !== 'user') return false
+  const txt = typeof m.content === 'string'
+    ? m.content
+    : (Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n') : '')
+  return txt.startsWith('Generate the session title from this JSON array') || txt.startsWith('Update the session title from this JSON object')
+}
+
 export function parseUsageFromStream(buf, contentType) {
   const text = buf.toString('utf8')
   let input = 0, output = 0
@@ -94,7 +106,11 @@ export function createProxyHandler(configPath) {
       try {
         syncTokenMonitorSwitch(cfg.stateDir, !!cfg.tokenMonitor)
         const body = JSON.parse(raw.toString('utf8'))
-        if (Array.isArray(body.messages)) {
+        if (isSessionTitleRequest(body)) {
+          // DSH 生成/更新会话标题的内部请求（带同一个 session id）：原样透传，不替换、不打标签、不提醒、不记 usage
+          meta.skipUsage = true
+          log(cfg.stateDir, '[ctx] skip', 'sid=' + sess.sid, 'title-request')
+        } else if (Array.isArray(body.messages)) {
           const files = resolveFiles({ config: cfg, stateDir: cfg.stateDir, sid: sess.sid })
           if (files.exists && files.basePath) {
             const base = readBase(files.basePath)
@@ -149,7 +165,7 @@ export function createProxyHandler(configPath) {
             saveTagState(cfg.stateDir, sess.sid, tagState)
             const latestTag = latestTagOf(tagState, order)
             body.messages = tagged
-            const d = decideNudge({ config: cfg, stateDir: cfg.stateDir, sid: sess.sid, files, growth: 0, messages: body.messages })
+            const d = decideNudge({ config: cfg, stateDir: cfg.stateDir, sid: sess.sid, files, growth: growthOf(cfg.stateDir, sess.sid), messages: body.messages })
             if (d.nudge) {
               body.messages = [...body.messages, { role: 'user', content: [{ type: 'text', text: d.text + tagHint('', latestTag, d.mode) }] }]
               meta.nudged = true
@@ -199,7 +215,7 @@ function forward(req, res, cfg, url, bodyBuf, meta) {
     })
     const finish = () => {
       res.end()
-      if (meta.isMessages && chunks.length && meta.sid) {
+      if (meta.isMessages && chunks.length && meta.sid && !meta.skipUsage) {
         try {
           const u = parseUsageFromStream(Buffer.concat(chunks), upRes.headers['content-type'] || '')
           if (u.input > 0) {

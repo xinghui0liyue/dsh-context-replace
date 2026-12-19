@@ -79,6 +79,7 @@ export function tagMessages(messages, tagState, { alloc = false, start = 0, now 
     if (i < start) { tagged.push(m); continue }
     if (!m || m.role !== 'user') { tagged.push(m); continue }
     const key = String(i)
+    const kind = Array.isArray(m.content) && m.content.some((b) => b && b.type === 'tool_result') ? 'tool_result' : 'text'
     let e = tagState.entries[key]
     if ((!e || !e.tag) && alloc) {
       const t = localIso(now)
@@ -86,6 +87,7 @@ export function tagMessages(messages, tagState, { alloc = false, start = 0, now 
       tagState.entries[key] = e
     }
     if (e && e.tag) {
+      e.kind = kind
       const out = injectTag(m, e.tag)
       if (out) { tagged.push(out); order.push(key); continue }
     }

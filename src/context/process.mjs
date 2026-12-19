@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { resolveFiles, readMeta, writeTextAtomic, metaFilename } from '../replace/files.mjs'
+import { resolveFiles, readMeta, writeTextAtomic, metaFilename, backupGuidance } from '../replace/files.mjs'
 import { resetTokenBaseline } from '../reminder/monitor.mjs'
 import { resetNudge } from '../reminder/notify.mjs'
 import { newestTag } from '../replace/tags.mjs'
-import { getRulesText } from './rules.mjs'
+import { getRulesText, getRulesWithRule } from './rules.mjs'
 
 function charLen(s) { return [...String(s || '')].length }
 
@@ -82,14 +82,16 @@ export function ctxCheck({ config, stateDir, sid }) {
 }
 
 // 主动增量/全量处理前调：一次返回 mode、旧 marker、新 marker、规则和路径状态。
-export function ctxProcess({ config, stateDir, sid }) {
-  const rules = getRulesText(config)
+// processRule 可选：aggressive / neutral / conservative，传了就按该档位返回规则；不传用配置的 rulesFile / processRule。
+export function ctxProcess({ config, stateDir, sid, processRule }) {
+  const { rules, processRule: usedRule, ruleSource } = getRulesWithRule(config, processRule)
   const files = resolveFiles({ config, stateDir, sid })
+  const backupHint = files.dir ? backupGuidance(files.dir) : ''
   if (files.closed) {
-    return { ok: false, mode: 'closed', reason: 'closed', sid, oldMarker: '', newMarker: '', rules, basePath: files.basePath || '', metaPath: files.metaPath || '', baseBytes: 0, hint: '这个会话的 base 已被停用（文件带 .disabled- / .off- 后缀）：不要重建，先问主人。' }
+    return { ok: false, mode: 'closed', reason: 'closed', sid, oldMarker: '', newMarker: '', rules, processRule: usedRule, ruleSource, basePath: files.basePath || '', metaPath: files.metaPath || '', baseBytes: 0, baseDir: files.dir || '', backupHint, disabledPath: files.disabledPath || '', hint: '这个会话的 base 已被停用（文件带 _disable 后缀，或旧格式 .disabled- / .off- 后缀）：不要重建，先问主人。' }
   }
   if (!files.dir) {
-    return { ok: false, mode: 'none', reason: 'no-workdir', sid, oldMarker: '', newMarker: '', rules, basePath: '', metaPath: '', baseBytes: 0, hint: '拿不到会话工作目录（no-workdir），无法确定 base 目录。' }
+    return { ok: false, mode: 'none', reason: 'no-workdir', sid, oldMarker: '', newMarker: '', rules, processRule: usedRule, ruleSource, basePath: '', metaPath: '', baseBytes: 0, baseDir: '', backupHint, hint: '拿不到会话工作目录（no-workdir），无法确定 base 目录。' }
   }
   const mode = files.exists ? 'incr' : 'first'
   const meta = files.exists ? readMeta(files.metaPath) : null
@@ -100,8 +102,10 @@ export function ctxProcess({ config, stateDir, sid }) {
   if (!newMarker) bad.push('这个会话还没有 marker 标签（代理还没给它分配过，或替换没开）：等下一轮请求后再调')
   return {
     ok: bad.length === 0, mode, sid, oldMarker, newMarker, rules,
+    processRule: usedRule, ruleSource,
     basePath: files.basePath, metaPath: files.metaPath,
     baseBytes: meta ? (Number(meta.baseBytes) || 0) : 0,
+    baseDir: files.dir, backupHint,
     baseExists: !!files.exists, titleReason: files.titleReason || '',
     hint: bad.join('；'),
   }
@@ -110,5 +114,5 @@ export function ctxProcess({ config, stateDir, sid }) {
 export function ctxStatus({ config, stateDir, sid }) {
   const files = resolveFiles({ config, stateDir, sid })
   const meta = files.exists ? readMeta(files.metaPath) : null
-  return { sid, dir: files.dir, canonical: files.canonical, exists: files.exists, isFirst: files.isFirst, closed: files.closed, needRename: files.needRename, matchedBy: files.matchedBy, titleReason: files.titleReason, marker: meta && meta.marker, baseBytes: meta && meta.baseBytes, updatedAt: meta && meta.updatedAt }
+  return { sid, dir: files.dir, canonical: files.canonical, exists: files.exists, isFirst: files.isFirst, closed: files.closed, disabledPath: files.disabledPath || '', needRename: files.needRename, matchedBy: files.matchedBy, titleReason: files.titleReason, marker: meta && meta.marker, baseBytes: meta && meta.baseBytes, updatedAt: meta && meta.updatedAt }
 }
