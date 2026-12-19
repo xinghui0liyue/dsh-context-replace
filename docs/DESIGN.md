@@ -232,6 +232,7 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 - 标题保留（2026-12-19 测试鱼02 实测后补）：DSH 取日志里最后一条 `session/title` 当标题；若它落在被清理前缀里、且保留区没有更新的标题，复制到新日志开头（设置之后、turn 之前），`messageSeqs` 清空，返回 `keptTitle`；否则侧栏变「未命名」。
 - 备份：原日志先复制到该会话 baseDir 同目录 `<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`；写后回读校验，失败用备份恢复。不动 base/meta。
 - 限制：没有 base → 报错「该会话还没有 base：瘦身仅供已有 base 的会话使用」；活跃会话（插件层把 `ctx.agents.list()` 的 sid 传给 activeSids）拒绝「该会话当前正在运行或已加载（活跃会话），不能瘦身」；只支持 v4 非 seeded；定位失败 / 跨切点引用 / 关系校验未通过 / 日志尾部有未完整帧 → 报错不写；compaction、end-seed 等开头事件随前缀删除，标题按标题保留规则处理，历史展示以目标会话实际打开验证为准；再次调用（cut 前只有设置事件）返回 changed:false。
+- 关 DSH 时自动瘦身钩子（2026-12-19 加，`src/extend/auto-thin.mjs`）：DSH 正常关闭/退出时，`lib/index.js` 在 `ctx.effect` 的 disposer 与 `process` 的 `exit`/`beforeExit` 里拉起 detached 脚本 `auto-thin.mjs --config <配置> --parent <DSH pid>`；`runAutoThin` 轮询等父进程退出（500ms 一次，最长 `waitMs` 180s，超时记日志退出），再等 1.5s 让文件句柄释放，扫描 `sessionsRoot` 下所有会话目录（目录名即 sid），对日志字节数 ≥ `autoThin.minBytes` 的调 `ctxThin({config, stateDir, sessionsRoot, sid, activeSids: []})`，逐个结果与 `done` 汇总写 `state/auto-thin.log`；`state/auto-thin.lock` 防重复等待。配置 `autoThin.enabled`（默认 true）、`autoThin.minBytes`（默认 1048576）。强杀（taskkill /F、Stop-Process -Force、`_restart-dsh.ps1 -Force`）不触发。
 
 ## 11. 配置文件（config）
 
@@ -281,4 +282,4 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 5. **`ctx_append` 工具**（`src/context/append.mjs`）：按 marker 区间（旧 marker 含 → 新 marker 不含）从会话日志取原文追加进 base：只取真实用户类消息的 text 块和 assistant 回复正文、按块跳过 `<system-reminder>`、清 `<ctxmark>` 标签、跳过工具输出与空消息，段头 `--- [seqN] role (时间) ---`；不改 meta/marker，追加后由模型删改再 `ctx_incr`。
 6. **标题取不到回退**：`src/replace/title-fallback.mjs`。标题取不到且目录里有带会话名 base 时：配置文件存在则临时把 `extendMatch` 设为 true（保留其它字段）并写 notice；不存在则不自动建配置，只写异常 notice。notice 由代理附在该会话下一次请求末尾（临时 user 消息，取一次即删），让模型在回复里向用户说明。
 7. **多 provider 链路**（2026-12-19 实现，`src/proxy/endpoint.mjs`）：`proxy.providerLoadMode` 选加载方式（默认 `llm-deepseek`；可 `auto` 扫所有 `llm-*` 条目，或写具体条目 id/包名如 `llm-pi-ai`），`proxy.providerFallback` 为 true 时配置的链路失败依次尝试其它 `llm-*` 条目并在日志写 warn；只改 config 里指向本机回环的 `baseURL`（含嵌套 `providers.<id>.baseURL`），外部地址不动。返回 `entryId`/`urls`/`fallbackUsed`/`tried`。
-8. 还没做（写进 README「还没做」）：`ctx_thin` 的「关 DSH 时自动瘦身」脚本钩子。
+8. **关 DSH 时自动瘦身钩子**（2026-12-19 加，`src/extend/auto-thin.mjs`）：正常关闭/退出 DSH 时自动对日志 ≥ `autoThin.minBytes`（默认 1MB）且有 base 的会话瘦身，详见 §10.1；配置 `autoThin.enabled` / `autoThin.minBytes`。

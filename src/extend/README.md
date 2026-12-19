@@ -2,6 +2,8 @@
 
 存放与上下文替换相关的拓展功能：
 
+文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`auto-thin.mjs`（关 DSH 时自动瘦身钩子，见下文「关 DSH 时自动瘦身」）。
+
 ## 会话搬家（move.mjs，2026-12-19 已做）
 
 工具 `ctx_move(sourceSid, targetSid)`，只做场景 1（原会话搬到目标会话）：
@@ -50,7 +52,22 @@
   - 界面：关 DSH 前先切到别的会话，重启后自动打开的就是它，主会话不被自动打开。期间别切到它、也别用 `session_talk` 投它。
   - 确认 `session_list` 里没有它后，在别的会话里调 `ctx_thin(目标 sid)`，做完把临时改的插件配置改回、再重启一次。
   - 不重启、退出 DSH 应用后，用外部 node 脚本直接 import `src/extend/thin.mjs` 的 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })` 对主会话 sid 瘦身，完成后再启动 DSH。要等 DSH 真的关掉再跑（运行中持有日志写句柄，会和追加冲突）；node 用带内置 zstd 的 Node 24（DSH 运行时那个）。
+  - 最省事的是下面「关 DSH 时自动瘦身」钩子：正常关闭 DSH（不是强杀）后脚本会自动对日志达到阈值的会话瘦身。
   - 或者等该会话真正休眠（不在 `agents.list()` 里）后再在 DSH 里调工具。
+
+## 关 DSH 时自动瘦身（auto-thin.mjs，2026-12-19 已做）
+
+`ctx_thin` 对活跃会话拒绝，所以主会话这种一直在运行的会话平时瘦不了。`auto-thin.mjs` 是「关 DSH 时自动瘦身」的脚本钩子：
+
+- **触发**：DSH 正常关闭/退出时，插件在 `ctx.effect` 的 disposer 和 `process` 的 `exit`/`beforeExit` 里拉起 detached 脚本 `auto-thin.mjs --config <配置> --parent <DSH pid>`（`lib/index.js`）。脚本先等 DSH 进程退出（轮询 500ms，最长 180s，超时记日志放弃），再停 1.5s 让文件句柄释放。
+- **动作**：扫描 `sessionsRoot` 下所有会话目录（目录名即 sid），对日志体积 ≥ `autoThin.minBytes`（默认 1048576 = 1MB）的会话逐个调 `ctxThin({ config, stateDir, sessionsRoot, sid, activeSids: [] })`（已有 base 的才会瘦；没 base/报错的记日志继续下一个）。
+- **记录**：`state/auto-thin.log`（启动、每个会话的结果/错误、`done: thinned=N failed=N total=N` 汇总）；`state/auto-thin.lock` 防重复等待（已有活着的等待实例时直接退出，结束后清理）。
+- **配置**：`autoThin.enabled`（默认 `true`，设 `false` 关闭）、`autoThin.minBytes`（默认 `1048576`）。
+- **限制**：
+  - 只在**正常关闭/退出** DSH 时触发；被强杀（taskkill /F、Stop-Process -Force、`_restart-dsh.ps1 -Force`、崩溃）不触发。
+  - 关 DSH 后脚本要跑一阵（解压、重压日志；主会话 80MB 级需要几秒到几十秒）。**等 `state/auto-thin.log` 出现 `done:` 行再重新打开 DSH**，避免脚本正在改日志时 DSH 又打开了该会话。
+  - 瘦身前的 `_zstd_<YYYYMMDD-HHMM>.zstd` 备份留在 baseDir 同目录，不自动清理（需要时手动删）。
+  - 瘦身后的会话第一次打开前，建议留意 DSH 能正常打开该会话（日志关系校验已在写入前做，失败不写）。
 
 ## 用户拓展使用技巧
 

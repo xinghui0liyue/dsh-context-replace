@@ -6,6 +6,7 @@ export const DEFAULTS = {
   replace: { enabled: true, passThroughOnError: false },
   autoBackup: true,
   autoBackupKeep: 3,
+  autoThin: { enabled: true, minBytes: 1048576 },
   baseDir: '',
   filenameWithSessionName: true,
   extendMatch: false,
@@ -29,6 +30,7 @@ export function mergeConfig(base, over) {
   out.proxy = { ...base.proxy, ...((over && over.proxy) || {}) }
   out.replace = { ...base.replace, ...((over && over.replace) || {}) }
   out.watchdog = { ...(base.watchdog || {}), ...((over && over.watchdog) || {}) }
+  out.autoThin = { ...(base.autoThin || {}), ...((over && over.autoThin) || {}) }
   if (over && typeof over.enabled === 'boolean' && !(over.replace && typeof over.replace.enabled === 'boolean')) {
     out.replace.enabled = over.enabled
   }

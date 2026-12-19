@@ -16,6 +16,7 @@ import { loadConfig } from '../src/config/index.mjs'
 import { fixMissingTitleExtendMatch } from '../src/replace/title-fallback.mjs'
 import { ctxMove } from '../src/extend/move.mjs'
 import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
+import { runAutoThin } from '../src/extend/auto-thin.mjs'
 import zlib from 'node:zlib'
 import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest } from '../src/proxy/proxy.mjs'
 import { parentAlive } from '../src/proxy/watchdog.mjs'
@@ -578,6 +579,53 @@ if (typeof zlib.zstdCompressSync !== 'function') {
   ok('ctx_thin: 被清理前缀里的 session/title 被保留', tr4.ok && tr4.changed && tr4.keptTitle === '瘦身前的标题')
   const nl4 = readZstdLog(logPath4)
   ok('ctx_thin: 标题事件在设置之后、turn 开始之前，messageSeqs 清空', nl4.events[3].type === 'session/title' && nl4.events[3].data.title === '瘦身前的标题' && Array.isArray(nl4.events[3].data.messageSeqs) && nl4.events[3].data.messageSeqs.length === 0 && nl4.events[4].type === 'turn/start')
+
+  // 21. 关 DSH 时自动瘦身（auto-thin.mjs）：等父进程退出后对达标会话自动 ctxThin
+  {
+    const autoCfgPath = path.join(thinDir, 'config.json')
+    const autoConfig = (at) => { fs.writeFileSync(autoCfgPath, JSON.stringify({ sessionsRoot: thinSessions, autoThin: at })) }
+    const noWait = { isAlive: () => false, sleep: async () => {} }
+    const smapPath = path.join(thinState, 'sessions.json')
+    const smap = JSON.parse(fs.readFileSync(smapPath, 'utf8'))
+    smap['session-thin5'] = { title: '瘦身会话5', cwd: thinWd }
+    smap['session-thin6'] = { title: '瘦身会话6', cwd: thinWd }
+    fs.writeFileSync(smapPath, JSON.stringify(smap))
+    const thinLogDir5 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin5'); fs.mkdirSync(thinLogDir5, { recursive: true })
+    ctxInit({ config: thinCfg, stateDir: thinState, sid: 'session-thin5', baseText: thinBase, marker: thinMarker })
+    saveTagState(thinState, 'session-thin5', { next: 101, entries: { '0': { tag: thinMarker, t: '2026-12-19T11:20:00+08:00', kind: 'text' } }, order: ['0'] })
+    const logPath5 = path.join(thinLogDir5, 'session.v4.jsonl.zstd')
+    writeZstdLog(logPath5, { ...thinHeader, id: 'session-thin5' }, mkLog(false))
+    const before5 = fs.statSync(logPath5).size
+    // 没有 base 的会话：瘦身应记失败，不影响其它会话
+    const thinLogDir6 = path.join(thinSessions, '--E-rpg-dsh-dafeiyu--', 'session-thin6'); fs.mkdirSync(thinLogDir6, { recursive: true })
+    writeZstdLog(path.join(thinLogDir6, 'session.v4.jsonl.zstd'), { ...thinHeader, id: 'session-thin6' }, mkLog(false))
+
+    autoConfig({ enabled: false })
+    let ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
+    ok('auto-thin: enabled=false 时跳过不瘦身', ar.ok === false && ar.reason === 'disabled' && ar.results.length === 0 && fs.statSync(logPath5).size === before5)
+
+    autoConfig({ enabled: true, minBytes: 0 })
+    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
+    const r5 = ar.results.find((r) => r.sid === 'session-thin5')
+    ok('auto-thin: 父进程退出后对达标会话自动瘦身', ar.ok === true && !!r5 && r5.ok === true && r5.changed === true && r5.beforeBytes === before5 && r5.afterBytes < before5 && fs.statSync(logPath5).size === r5.afterBytes && !!r5.backupPath && fs.existsSync(r5.backupPath))
+    ok('auto-thin: 无 base 的会话失败不影响其它会话', ar.failed >= 1 && ar.results.some((r) => r.sid === 'session-thin6' && r.ok === false && /还没有 base/.test(r.error || '')))
+    const autoLog = fs.readFileSync(path.join(thinState, 'auto-thin.log'), 'utf8')
+    ok('auto-thin: 写 auto-thin.log（启动/逐个结果/done 汇总）', autoLog.includes('[auto-thin] started') && autoLog.includes('session-thin5 thinned') && autoLog.includes('[auto-thin] done:'))
+    ok('auto-thin: 结束后锁文件已清理', !fs.existsSync(path.join(thinState, 'auto-thin.lock')))
+
+    autoConfig({ enabled: true, minBytes: 1e9 })
+    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 5000, settleMs: 0, deps: noWait })
+    ok('auto-thin: 日志小于 minBytes 的会话跳过', ar.ok === true && ar.results.some((r) => r.sid === 'session-thin5' && r.skipped === true && r.reason === 'below-min-bytes'))
+
+    autoConfig({ enabled: true, minBytes: 0 })
+    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 0, deps: { isAlive: () => true, sleep: async () => {} } })
+    ok('auto-thin: 父进程在 waitMs 内没退出就放弃', ar.ok === false && ar.reason === 'timeout' && !fs.existsSync(path.join(thinState, 'auto-thin.lock')))
+
+    fs.writeFileSync(path.join(thinState, 'auto-thin.lock'), JSON.stringify({ pid: (process.ppid || 12345) }))
+    ar = await runAutoThin({ configPath: autoCfgPath, parentPid: 999999, waitMs: 1000, settleMs: 0, deps: { isAlive: () => true, sleep: async () => {} } })
+    fs.rmSync(path.join(thinState, 'auto-thin.lock'), { force: true })
+    ok('auto-thin: 已有等待中的实例时跳过（锁）', ar.ok === false && ar.reason === 'already-running')
+  }
 }
 
 // 16. 配置解析失败：记 configError，在提醒与工具返回里提示
