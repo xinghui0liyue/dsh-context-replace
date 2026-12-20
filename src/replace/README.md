@@ -19,7 +19,7 @@
 - 保留顶层 `system`（模型的系统提示）。
 - 全局设置：每轮调 `loadGlobalSettingsText(config)`，从配置 `globalSettingsFiles` 列出的文件（默认 `$DSH_HOME/AGENTS.md`，支持多个，按顺序）读全文，按 DSH 的 `<system-reminder>` 模板包装（`Instructions from: <路径>` + 文件内容）。不再从请求里匹配全局设置块。
 - 替换后 = `SYSTEM` + 一条 `role:"user"` 消息（content 里依次是全局设置块（配置了才有）+ base 块）+ marker 及其后原样。
-- marker：代理每轮注入的 `<ctxmark …>` 标签原文（见 tags.mjs），在带标签的消息文本开头 260 字符内查找，取第一条命中；找不到返回 `anchor-not-found`（本模块不做透传决策，由代理层按配置 `replace.passThroughOnError` 决定报错还是静默透传；默认报错）。
+- marker：代理每轮注入的 `<ctxmark …>` 标签原文（见 tags.mjs），在带标签的消息文本开头 260 字符内查找，取第一条命中；找不到返回 `anchor-not-found`（本模块不做透传决策，由代理层按配置 `replace.passThroughOnError` 决定报错还是静默透传；默认报错）。下标的对齐校验与漂移重排在代理层的 `resolveMarker`（见 proxy.mjs）。
 - marker 之前的所有内容（含最早用户消息、Auto map、原全局设置块、runtime-context、skills、time-context 等）都会被替换掉，信息由上下文处理时整理进 base。
 - 兼容 message.content 为字符串或 block 数组。
 - 修补孤儿 tool_result、保证首条非 system 消息为 user。
@@ -58,6 +58,7 @@
 - 标签状态：`state/tags/<sid>.json`（`next`、`entries`、`order`），由 `loadTagState` / `saveTagState` 读写（`tagStatePath` 定义路径）。同一条消息每轮注入同一串标签，所以选它当 marker 下一轮仍然命中。
 - `latestTagOf(state, order)` / `newestTag(stateDir, sid)`：取最新标签，供 ctx_process（newMarker）、ctx_append、ctx_move 使用；优先取文本类用户消息的标签（`kind !== 'tool_result'`）——工具轮里 tool_result 消息的标签不是新消息、不能当 marker；只有全是 tool_result 标签时才退回取任意最新。
 - 调用点：`src/proxy/proxy.mjs`——先 `alloc:false` 注入已有标签找旧 marker（L125）；命中后从命中位置 `start=hit` 给保留区消息分配标签（L130）；没有 base（初次）时给全部 user 消息分配标签（L160）。被 base 覆盖掉的旧消息不再带标签。
+- 内容签名与漂移对齐（2026-12-20 加）：每条 entry 带 `sig`——`contentSig(message)`：去 ctxmark 标签后正文的 sha1 前 16 位（`tx:…`）；只有 tool_result 的消息用 `tr:<tool_use_id 列表>`；空消息不参与。`realignTagState(messages, tagState)` 在「消息在请求里的下标变了」（热重载、前面多了系统消息等）时，把旧 entries 按旧 order 和新 user 消息按签名逐条贪心顺序匹配、沿用原 tag 换成新下标，返回 `{ changed, state, matched }`；旧数据没有 sig 时 `changed=false` 不误伤。对齐判定 `tagsAligned` 与查找入口 `resolveMarker` 在 `src/proxy/proxy.mjs`。
 
 ## title-fallback.mjs（会话标题取不到时的回退）
 

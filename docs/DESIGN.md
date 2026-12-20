@@ -285,3 +285,19 @@ marker 选取沿用现行：连续原文 20–60 字，落在消息开头 260 �
 6. **标题取不到回退**：`src/replace/title-fallback.mjs`。标题取不到且目录里有带会话名 base 时：配置文件存在则临时把 `extendMatch` 设为 true（保留其它字段）并写 notice；不存在则不自动建配置，只写异常 notice。notice 由代理附在该会话下一次请求末尾（临时 user 消息，取一次即删），让模型在回复里向用户说明。
 7. **多 provider 链路**（2026-12-19 实现，`src/proxy/endpoint.mjs`）：`proxy.providerLoadMode` 选加载方式（默认 `llm-deepseek`；可 `auto` 扫所有 `llm-*` 条目，或写具体条目 id/包名如 `llm-pi-ai`），`proxy.providerFallback` 为 true 时配置的链路失败依次尝试其它 `llm-*` 条目并在日志写 warn；只改 config 里指向本机回环的 `baseURL`（含嵌套 `providers.<id>.baseURL`），外部地址不动。返回 `entryId`/`urls`/`fallbackUsed`/`tried`。
 8. **DSH 退出后瘦身指定会话脚本**（2026-12-19 加，`src/extend/thin-on-exit.mjs`）：一次性命令 `node thin-on-exit.mjs <sid> <是否拉起DSH：true|false>`，非常驻、无配置项；延迟 15 秒后强杀关闭 DSH、等退出后只瘦该 sid，可按第二个参数重新拉起 DSH，详见 §10.1。
+
+## 15. 2026-12-20 热重载后锚点丢失修复
+
+背景：12:57 改 profile `cordis.patch.yml` 触发 DSH 热重载，context-replace 被重新 apply：代理被强制重启、tags 按消息下标存的标签对不上新请求序列，两个会话 `anchor-not-found`（报告 `public\2026-12-20-上下文替换热重载后锚点丢失-问题处理.md`）。修复：
+
+1. **下标漂移自动对齐**（`src/replace/tags.mjs` + `src/proxy/proxy.mjs`，方案 B）：
+   - 每条 tag entry 新增内容签名 `sig`：`contentSig(message)` = 去 ctxmark 标签后正文的 sha1 前 16 位（`tx:…`）；只有 tool_result 的消息用 `tr:<tool_use_id 列表>`；空消息不参与对齐。`tagMessages` 分配时写入，已有 entry 有内容时补上。
+   - `tagsAligned(messages, tagState)`：逐条比 sig，判断下标键是否还对得上（没有 sig 的旧数据视为对得上）。
+   - `resolveMarker(messages, marker, tagState)`：对齐 → 按下标注入找 + 原文回退；不对齐 → `realignTagState` 按签名逐条贪心顺序对齐（插入/删除/重复文本都能对上，沿用原 tag、换新下标）后重找；最后原文回退。命中返回对齐后的新 tagState 供分配/保存，日志 `[ctx] realign sid=… matched=N hit=K`。
+   - 必须先验对齐再注入：漂移后按旧下标注入会把标签注到错的消息上（测试第 203 条），不只是找不到。
+2. **热重载不再杀健康代理**（`lib/index.js`）：`shouldForceRestartProxy(stateDir)`——有 proxy.json 且 `newestSourceMtime(src/**/*.mjs) <= proxy.json.startedAt` 时 `forceRestart=false`（ensureProxy 健康就复用，挂了才新起）；源码比代理新才强杀重启。改 profile 配置仍会触发插件重载，但重载不再打断在跑的代理。
+3. **watchdog 不叠加**：spawn 后写 `state/watchdog.json`（pid/parent/startedAt）；apply 前读它，parent 等于当前 host pid 的旧 watchdog 先 kill；`ctx.effect` disposer kill 自己的 watchdog 并删状态文件。
+4. **工具重复注册**：`mountTools` 保存 `agent.ctx.tools.register` 返回的 disposer，挂在 agent 的 `Symbol.for('dsh-context-replace.mountedTools')`；重复 apply 先注销旧工具再注册；单个工具注册失败只 warn 不中断；所有 disposer 统一放 `ctx.effect`（卸载时注销工具 + 清 mountedAgents）。
+5. 不变：`replace.passThroughOnError=false`（失败显式报错）；原文 marker（thin / 临时修复后的形态）继续直接命中，不依赖 tags。
+
+回归测试：`test/run.mjs` 第 21 节（201–211）：签名、原下标命中、漂移复现、`resolveMarker` 对齐命中、`tagsAligned` 识别、删除中间消息、重复内容、`contentSig` 去标签、旧数据不参与、原文 marker 直命中。总数 211 ALL PASS。

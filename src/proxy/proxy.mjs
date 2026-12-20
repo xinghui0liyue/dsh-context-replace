@@ -9,7 +9,7 @@ import { resolveFiles, readBase, readMeta, writeTextAtomic } from '../replace/fi
 import { replaceMessages, loadGlobalSettingsText, findMarkerHit } from '../replace/replace.mjs'
 import { recordUsage, growthOf, syncTokenMonitorSwitch, usageTotal } from '../reminder/monitor.mjs'
 import { decideNudge, markNudged, takeNotice } from '../reminder/notify.mjs'
-import { loadTagState, saveTagState, tagMessages, latestTagOf } from '../replace/tags.mjs'
+import { loadTagState, saveTagState, tagMessages, latestTagOf, realignTagState, contentSig } from '../replace/tags.mjs'
 
 export const INSTANCE = 'dsh-context-replace'
 export const HEALTH_PATH = '/__dsh-ctx/health'
@@ -80,6 +80,46 @@ export function parseUsageFromStream(buf, contentType) {
   return { input, output }
 }
 
+// tags 的下标键是否还和当前 messages 对得上：逐条比内容签名（有 sig 的条目才算）。
+export function tagsAligned(messages, tagState) {
+  const entries = (tagState && tagState.entries) || {}
+  let withSig = 0
+  let matched = 0
+  for (const k of Object.keys(entries)) {
+    const e = entries[k]
+    if (!e || !e.tag || !e.sig) continue
+    withSig++
+    const i = Number(k)
+    const m = messages[i]
+    if (m && m.role === 'user' && contentSig(m) === e.sig) matched++
+  }
+  return { withSig, matched, aligned: withSig > 0 ? matched === withSig : true }
+}
+
+// 找 marker 命中的消息下标：
+// 1) tags 下标还对得上 → 按已有标签注出 marker 找（旧逻辑）；找不到再回退原始消息找原文 marker；
+// 2) 下标漂移（如插件热重载后消息序列变了，按旧下标注入会错位）→ 按内容签名重新对齐 tags 再找；
+// 3) 回退原始消息直接找（原文 marker 不依赖 tags）。
+// 返回 { hit, state, realigned, matched }；hit=-1 表示找不到。
+export function resolveMarker(messages, marker, tagState) {
+  const st = tagsAligned(messages, tagState)
+  if (st.aligned) {
+    const pre = tagMessages(messages, tagState, { alloc: false })
+    let hit = findMarkerHit(pre.tagged, marker, 0)
+    if (hit < 0) hit = findMarkerHit(messages, marker, 0)
+    if (hit >= 0) return { hit, state: tagState, realigned: false, matched: 0 }
+  }
+  const re = realignTagState(messages, tagState)
+  if (re.changed) {
+    const pre2 = tagMessages(messages, re.state, { alloc: false })
+    let hit2 = findMarkerHit(pre2.tagged, marker, 0)
+    if (hit2 < 0) hit2 = findMarkerHit(messages, marker, 0)
+    if (hit2 >= 0) return { hit: hit2, state: re.state, realigned: true, matched: re.matched }
+  }
+  const hit0 = findMarkerHit(messages, marker, 0)
+  return { hit: hit0, state: tagState, realigned: false, matched: 0 }
+}
+
 export function createProxyHandler(configPath) {
   let lastCfg = loadConfig(configPath)
   let lastConfigErrorLogged = ''
@@ -136,11 +176,15 @@ export function createProxyHandler(configPath) {
               const gs = loadGlobalSettingsText(cfg)
               if (gs.errors.length) log(cfg.stateDir, '[ctx] global-settings', gs.errors.join('; '))
               const marker = metaFile.marker
-              const tagState = loadTagState(cfg.stateDir, sess.sid)
+              let tagState = loadTagState(cfg.stateDir, sess.sid)
               // 1) 用已分配的稳定标签（不改状态）构造搜索视图，再回退原始消息
-              const pre = tagMessages(body.messages, tagState, { alloc: false })
-              let hit = findMarkerHit(pre.tagged, marker, 0)
-              if (hit < 0) hit = findMarkerHit(body.messages, marker, 0)
+              //    都不中时按内容签名重新对齐 tags（2026-12-20 热重载后下标漂移的修复）
+              const found = resolveMarker(body.messages, marker, tagState)
+              let hit = found.hit
+              if (found.realigned) {
+                tagState = found.state
+                log(cfg.stateDir, '[ctx] realign', 'sid=' + sess.sid, 'matched=' + found.matched, 'hit=' + hit)
+              }
               if (hit >= 0) {
                 const now = new Date()
                 const { tagged, order } = tagMessages(body.messages, tagState, { alloc: true, start: hit, now })

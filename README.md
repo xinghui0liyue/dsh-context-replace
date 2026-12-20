@@ -27,7 +27,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ## 状态（2026-12-19）
 
-核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（200 项，含假上游端到端；zstd 瘦身/排障读取测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
+核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（211 项，含假上游端到端；zstd 瘦身/排障读取测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
 
 ## 目录
 

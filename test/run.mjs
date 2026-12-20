@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseSession } from '../src/replace/session.mjs'
 import { replaceMessages, loadGlobalSettingsText, findMarkerHit } from '../src/replace/replace.mjs'
-import { tagMessages, injectTag, loadTagState, saveTagState, newestTag } from '../src/replace/tags.mjs'
+import { tagMessages, injectTag, loadTagState, saveTagState, newestTag, realignTagState, contentSig } from '../src/replace/tags.mjs'
 import { resolveFiles, sanitizeTitle, baseFilename, metaFilename } from '../src/replace/files.mjs'
 import { readTokens, recordUsage, growthOf, resetTokenBaseline, syncTokenMonitorSwitch } from '../src/reminder/monitor.mjs'
 import { decideNudge, markNudged, takeNotice } from '../src/reminder/notify.mjs'
@@ -19,7 +19,7 @@ import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
 import { ctxInspect } from '../src/extend/inspect.mjs'
 import { parseArgs, runThinOnExit, buildWorkerCommandLine } from '../src/extend/thin-on-exit.mjs'
 import zlib from 'node:zlib'
-import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest } from '../src/proxy/proxy.mjs'
+import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest, resolveMarker, tagsAligned } from '../src/proxy/proxy.mjs'
 import { parentAlive } from '../src/proxy/watchdog.mjs'
 import { syncRuntimeBaseURL, runtimeBaseURLFor } from '../src/proxy/endpoint.mjs'
 
@@ -854,5 +854,54 @@ const tfNotice = takeNotice(tfState, 'session-tf')
 ok('title-fallback: 写 notice 提示模型向用户说明', tfNotice.includes('临时') && tfNotice.includes('extendMatch') && tfNotice.includes('filenameWithSessionName'))
 ok('title-fallback: notice 取一次就删', takeNotice(tfState, 'session-tf') === '')
 ok('title-fallback: 写回配置无 BOM', fs.readFileSync(tfCfgPath)[0] !== 0xEF)
+
+// 21. tags 内容签名与下标漂移对齐（2026-12-20 热重载 anchor-not-found 回归）
+{
+  const ts = { next: 10, entries: {}, order: [] }
+  const msgsA = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: '第一条用户消息 AAA' },
+    { role: 'assistant', content: '回复一' },
+    { role: 'user', content: '第二条用户消息 BBB' },
+    { role: 'assistant', content: '回复二' },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] },
+    { role: 'user', content: '第三条用户消息 CCC' },
+  ]
+  const a = tagMessages(msgsA, ts, { alloc: true, start: 0, now: new Date('2026-12-20T12:00:00') })
+  ok('tags: 分配时记录内容签名', !!ts.entries['1'].sig && !!ts.entries['3'].sig && ts.entries['5'].sig === 'tr:tu1' && !!ts.entries['6'].sig)
+  const mTag = ts.entries['6'].tag
+  ok('tags: 原下标命中 marker', findMarkerHit(a.tagged, mTag, 0) === 6 && resolveMarker(msgsA, mTag, ts).hit === 6)
+  // 模拟热重载后请求前面多出一条系统消息 → 下标整体 +1
+  const msgsB = [{ role: 'developer', content: '插进来的系统消息' }, ...msgsA]
+  const preB = tagMessages(msgsB, ts, { alloc: false })
+  ok('tags: 下标漂移时按旧下标注入会错位到别的消息（旧逻辑病根）', findMarkerHit(preB.tagged, mTag, 0) !== 7)
+  const foundB = resolveMarker(msgsB, mTag, ts)
+  ok('tags: resolveMarker 按内容签名重新对齐并命中', foundB.hit === 7 && foundB.realigned === true && foundB.matched === 4 && foundB.state.entries['7'].tag === mTag)
+  const preB2 = tagMessages(msgsB, foundB.state, { alloc: false })
+  ok('tags: 对齐后的状态注入可命中', findMarkerHit(preB2.tagged, mTag, 0) === 7)
+  ok('tags: tagsAligned 识别错位', tagsAligned(msgsA, ts).aligned === true && tagsAligned(msgsB, ts).aligned === false)
+  // 中间删掉一条 user 消息
+  const msgsC = msgsA.filter((_, i) => i !== 1)
+  const foundC = resolveMarker(msgsC, mTag, ts)
+  ok('tags: 删除中间消息后重新对齐命中', foundC.hit === 5 && foundC.realigned === true)
+  // 重复文本按顺序对齐
+  const ts2 = { next: 1, entries: {}, order: [] }
+  const dup = [{ role: 'user', content: '好' }, { role: 'assistant', content: 'a' }, { role: 'user', content: '好' }, { role: 'assistant', content: 'b' }, { role: 'user', content: '最后一条唯一内容 12345' }]
+  tagMessages(dup, ts2, { alloc: true, start: 0 })
+  const m2 = ts2.entries['4'].tag
+  const dupShift = [{ role: 'system', content: 's' }, ...dup]
+  const foundD = resolveMarker(dupShift, m2, ts2)
+  ok('tags: 重复内容按顺序对齐仍命中 marker', foundD.hit === 5 && foundD.realigned === true)
+  // 去掉 ctxmark 标签再算签名（原文里带旧标签不影响）
+  ok('tags: contentSig 忽略 ctxmark 标签', contentSig({ role: 'user', content: mTag + '\n正文内容 XYZ' }) === contentSig({ role: 'user', content: '正文内容 XYZ' }))
+  // 旧数据没有 sig → realign changed=false，不误伤
+  const legacy = { next: 2, entries: { '0': { tag: '<ctxmark p="dsh-context-replace" t="00:00:00">0001</ctxmark>', t: '2026-12-20T00:00:00+08:00', kind: 'text' } }, order: ['0'] }
+  ok('tags: 旧条目不参与 realign', realignTagState([{ role: 'user', content: 'x' }], legacy).changed === false)
+  // 原文 marker（thin / 临时修复后的 meta.marker 形态）不依赖 tags
+  const orig = '对了理论上它贴上git项目就够吧  不需要再加文档了吧'
+  const msgsO = [{ role: 'user', content: '前面的话' }, { role: 'assistant', content: '回复' }, { role: 'user', content: orig }]
+  const foundO = resolveMarker(msgsO, orig, { next: 1, entries: {}, order: [] })
+  ok('tags: 原文 marker 仍直接命中', foundO.hit === 2 && foundO.realigned === false)
+}
 
 console.log('ALL PASS', passed)
