@@ -3,7 +3,7 @@
 提供给 DSH 的工具清单与统一入口。
 
 - 统一入口：`src/tools/index.mjs`，导出 `CONTEXT_TOOLS`（工具名 + 函数 + 说明）和 `findTool(name)`。
-- 工具实现：`ctx_move`（`src/extend/move.mjs`）、`ctx_thin`（`src/extend/thin.mjs`）在拓展层，`ctx_append` 在 `src/context/append.mjs`，其余都在 `src/context/process.mjs`，入参统一是 `{ config, stateDir, sid, ... }`；插件层 `lib/index.js` 按 agent 包装成 DSH 工具（`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_toggle`、`ctx_append`）。
+- 工具实现：`ctx_move`（`src/extend/move.mjs`）、`ctx_thin`（`src/extend/thin.mjs`）、`ctx_inspect`（`src/extend/inspect.mjs`）在拓展层，`ctx_append` 在 `src/context/append.mjs`，其余都在 `src/context/process.mjs`，入参统一是 `{ config, stateDir, sid, ... }`；插件层 `lib/index.js` 按 agent 包装成 DSH 工具（`ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_inspect`、`ctx_toggle`、`ctx_append`）。
 - 原来的 `ctx_marker` 不再提供给 DSH：新旧 marker 由 `ctx_process` 一次返回（内部函数 newestTag 仍供 nudge 与代理使用）。
 
 | 工具名 | 函数 | 作用 | 入参 | 返回 |
@@ -17,6 +17,7 @@
 | `ctx_thin` | `ctxThin` | zstd 会话日志瘦身（仅供已有 base 的会话使用）：清理目标会话日志开头到其 base marker 之间已被覆盖的内容；保留包含 marker 的那一轮 turn 及之后全部日志；逐帧解压重写并重编号 seq/turn、重映射引用；保留区缺受保护 system 头时从被清理前缀复制最后一条 system/message 作为头（carriedSystemHead）；原日志先备份到该会话 baseDir 同目录（`<base 文件名去 .md>_zstd_<YYYYMMDD-HHMM>.zstd`）；base 不动，meta.marker 重写成保留区第一条真实用户消息的原文片段并重置该会话 tags 分配表 | `{config, stateDir, sid, sessionsRoot?, activeSids?}` | `{ok, changed, sid, logPath, backupPath, beforeBytes, afterBytes, framesBefore, framesAfter, beforeEvents, afterEvents, removedEvents, markerSeq, cutSeq, keptFromTurn, settingsKept, droppedSystemMessages, carriedSystemHead, keptTurns, previousMarker, newMarker, markerReset, warning?, hint}` |
 | `ctx_toggle` | `ctxToggle` | 禁用/启用目标会话的上下文替换：disable 把该会话 base/meta 改名加 `_disable` 后缀（下一轮起只透传），enable 去掉后缀恢复；已禁用再禁用/已启用再启用给提示；没有 base 或旧格式停用命名给提示 | `{config, stateDir, sid, action}` | `{ok, action, sid, message, basePath?, metaPath?}` |
 | `ctx_append` | `ctxAppend` | 按 marker 区间把会话日志里的原文追加进 base：旧 marker 那条（含）到新 marker 那条之前（不含）；只取用户原话与 assistant 回复正文，清标签，跳过注入/工具输出/空消息；不改 meta/marker，追加后由模型删改再 `ctx_incr` | `{config, stateDir, sid, sessionsRoot?, oldMarker?, newMarker?}` | `{ok, changed, sid, basePath, oldMarker, newMarker, oldSeq, newSeq, appended, baseBytesBefore, baseBytesAfter, addedBytes, items, hint}` |
+| `ctx_inspect` | `ctxInspect` | 排障只读：读目标会话「base marker 之后」的原始会话日志内容（未折进 base 的现场）——用户原话、assistant 回复正文、工具调用（名字+参数）、工具输出（含报错，超长截断）；可选 includeBase=true 一并返回 base 全文；跳过 thinking 与系统事件，清 ctxmark 标签；日志尾部残帧忽略（目标会话可能正在写） | `{config, stateDir, sid, sessionsRoot?, includeBase?, limit?, maxChars?}` | `{ok, sid, title, logPath, basePath, metaPath, baseBytes, disabled, marker, markerSeq, locateKind, totalEvents, afterEvents, itemCount, shownCount, dropped, items, text}` |
 
 说明：
 
@@ -26,3 +27,4 @@
 - `ctx_process` 的档位 `processRule`（DSH 工具说明里同样写了）：用户要求主动增量、没有特别指定档位时**传空**（不传），返回配置的规则；用户明确要求按某档位处理时按用户要求的传（`aggressive` 激进 / `neutral` 中立 / `conservative` 保守）；传未知档位报错。`rulesFile` 非空时返回自定义规则，`processRule` 返回 `file`、`ruleSource` 为 `file`。
 - `ctx_move` 的使用流程（场景 1）：原会话先调 `ctx_process` 做一次主动增量 → 调 `ctx_move(sourceSid, targetSid)` → 可选：用 `session_talk` 通知目标会话核对搬家结果。报错：原会话没有 base/meta（「原会话尚未进行初次全量上下文处理，无法进行搬家」）；目标会话安装插件后没发过消息（「目标会话在安装 dsh-context-replace 插件后未发送过最新消息，请发送消息后重试」）；同 sid、任一方 base 停用、拿不到工作目录。warning：原会话 meta.marker 之后出现了新的文本用户消息标签（tool_result 消息的标签不算），说明还有未处理消息，建议先增量再搬。
 - `ctx_thin`（DSH 工具名同名，参数只有 `sid`）：插件层会从 `ctx.agents.list()` 收集活跃会话 sid 传给 `ctxThin.activeSids`；活跃会话拒绝。`sessionsRoot` 默认取配置或 `$DSH_HOME/sessions`。只支持 v4 且非 seeded 日志；切点取 marker 消息所在 turn 的 `turn/start`；跨切点引用报错不写文件；成功后再次调用返回 `changed:false`。成功后自动重置该会话 tags 分配表（entries/order 清空、next 保留）并把 meta.marker 换成保留区第一条真实用户消息的原文片段（不是 ctxmark 标签时不依赖 tags 下标，locateMarker 按原文找）；meta.updatedAt 也更新。
+- `ctx_inspect`（只读，不改任何文件）：默认只读 marker 之后的内容（排障现场），`includeBase=true` 才带 base 全文（base 用久了可能很大）；`limit` 最多显示多少项（保留最近），`maxChars` 内容字符上限（默认 48000，超出保留最近并省略更早的项）。每条项目前截到 3000 字符，工具输出会带 `[isError]` 标注；目标会话的 base 停用（`_disable`）也能读。marker 之后没有可显示内容时给提示（现场可能已折进 base，可 `includeBase=true`）。

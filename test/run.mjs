@@ -16,6 +16,7 @@ import { loadConfig } from '../src/config/index.mjs'
 import { fixMissingTitleExtendMatch } from '../src/replace/title-fallback.mjs'
 import { ctxMove } from '../src/extend/move.mjs'
 import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
+import { ctxInspect } from '../src/extend/inspect.mjs'
 import { parseArgs, runThinOnExit, buildWorkerCommandLine } from '../src/extend/thin-on-exit.mjs'
 import zlib from 'node:zlib'
 import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest } from '../src/proxy/proxy.mjs'
@@ -772,6 +773,67 @@ if (typeof zlib.zstdCompressSync === 'function') {
   passed++; console.log('ok', passed, 'ctx_append: 新旧 marker 相同报错')
   const apIncr = ctxIncr({ config: apCfg, stateDir: apState, sid: 'session-append', baseText: apBaseAfter, marker: newTag })
   ok('ctx_append: 追加后 ctx_incr 可提交', apIncr.ok === true && ctxCheck({ config: apCfg, stateDir: apState, sid: 'session-append' }).ok === true)
+}
+
+// 19b. ctx_inspect：读目标会话 marker 之后的内容（排障，只读）
+if (typeof zlib.zstdCompressSync === 'function') {
+  const inDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-inspect-'))
+  const inWd = path.join(inDir, 'wd'); fs.mkdirSync(inWd, { recursive: true })
+  const inState = path.join(inDir, 'state'); fs.mkdirSync(inState, { recursive: true })
+  const inSessions = path.join(inDir, 'sessions')
+  const inLogDir = path.join(inSessions, '--E-rpg-dsh-dafeiyu--', 'session-inspect'); fs.mkdirSync(inLogDir, { recursive: true })
+  fs.writeFileSync(path.join(inState, 'sessions.json'), JSON.stringify({ 'session-inspect': { title: '排障测试', cwd: inWd } }))
+  const inCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: inSessions }
+  const inOldTag = '<ctxmark p="dsh-context-replace" t="12:00:00">0300</ctxmark>'
+  const inBase = '## base\n\n排障测试的 base：这条是旧结论（base 文本足够长一些用于校验）。'
+  ctxInit({ config: inCfg, stateDir: inState, sid: 'session-inspect', baseText: inBase, marker: inOldTag })
+  saveTagState(inState, 'session-inspect', { next: 301, entries: { '0': { tag: inOldTag, t: '2026-12-19T12:00:00+08:00', kind: 'text' } }, order: ['0'] })
+  const IT0 = Date.parse('2026-12-19T12:00:00+08:00')
+  let iq = 0
+  const mkI = (type, data, extra = {}, tm) => ({ seq: iq++, type, time: tm !== undefined ? tm : IT0 + iq * 1000, data, ...extra })
+  const inEvents = [
+    mkI('user/message', { id: 'u0', role: 'user', content: [{ type: 'text', text: inOldTag + '\nmarker 那条用户原话' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, IT0),
+    mkI('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: '思考不出现在结果里' }, { type: 'text', text: 'marker 之后的回复正文' }, { type: 'tool-call', id: 'c1', name: 'pwsh', arguments: '{"command":"echo boom"}' }] } }, { surfaceOp: 'append' }, IT0 + 1000),
+    mkI('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'pwsh', arguments: '{"command":"echo boom"}' }, {}, IT0 + 1001),
+    mkI('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'boom: 报错行 42' }], isError: true } }, { surfaceOp: 'append' }, IT0 + 2000),
+    mkI('user/message', { id: 'u1', role: 'user', content: [{ type: 'text', text: '<system-reminder>注入块</system-reminder>' }, { type: 'text', text: '<ctxmark p="dsh-context-replace" t="12:01:00">0301</ctxmark>\n后面的新原话' }], source: { kind: 'user' } }, { surfaceOp: 'append' }, IT0 + 3000),
+    mkI('assistant/message', { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: '不该出现的思考' }, { type: 'text', text: '最后一条回复' }] } }, { surfaceOp: 'append' }, IT0 + 4000),
+  ]
+  const inHeader = { type: 'session', version: 4, id: 'session-inspect', createdAt: 1, cwd: inWd, isSeeded: false, delegationDepth: 0 }
+  const inOpts = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }
+  const inLogPath = path.join(inLogDir, 'session.v4.jsonl.zstd')
+  const inLogBytes = Buffer.concat([
+    zlib.zstdCompressSync(Buffer.from(JSON.stringify(inHeader) + '\n', 'utf8'), inOpts),
+    ...inEvents.map((e) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(e) + '\n', 'utf8'), inOpts)),
+  ])
+  fs.writeFileSync(inLogPath, inLogBytes)
+  const inRes = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect' })
+  ok('ctx_inspect: 从 marker 那条起读到尾部（含原话/回复/工具调用/工具输出）', inRes.ok === true && inRes.markerSeq === 0 && inRes.text.includes('marker 那条用户原话') && inRes.text.includes('marker 之后的回复正文') && inRes.text.includes('tool_call pwsh') && inRes.text.includes('echo boom') && inRes.text.includes('tool_result pwsh [isError]') && inRes.text.includes('boom: 报错行 42') && inRes.text.includes('后面的新原话') && inRes.text.includes('最后一条回复'))
+  const inBody = inRes.text.split('—— 以下为 marker 之后的内容')[1] || ''
+  ok('ctx_inspect: 跳过思考、清掉 ctxmark 标签、默认不带 base 全文', !inRes.text.includes('思考不出现在结果里') && !inRes.text.includes('不该出现的思考') && !inBody.includes('<ctxmark') && !inRes.text.includes('这条是旧结论'))
+  const inResBase = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect', includeBase: true })
+  ok('ctx_inspect: includeBase=true 一并返回 base 全文', inResBase.text.includes('===== 目标会话 base 全文') && inResBase.text.includes(inBase))
+  const inResLim = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect', limit: 2 })
+  ok('ctx_inspect: limit 保留最近 N 项', inResLim.shownCount === 2 && inResLim.text.includes('最后一条回复') && !inResLim.text.includes('marker 那条用户原话') && inResLim.text.includes('limit 省略较早'))
+  const inResCap = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect', maxChars: 120 })
+  ok('ctx_inspect: maxChars 超限保留最近并说明省略', inResCap.shownCount >= 1 && inResCap.shownCount < inRes.shownCount && inResCap.text.includes('超长省略更早'))
+  // 目标会话正在写日志（尾部有残帧）也要能读
+  fs.writeFileSync(inLogPath, Buffer.concat([inLogBytes, Buffer.from([0x28, 0xB5, 0x2F, 0xFD, 0x00])]))
+  const inResTorn = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect' })
+  ok('ctx_inspect: 日志尾部有残帧时忽略残帧照样读', inResTorn.ok === true && inResTorn.text.includes('最后一条回复'))
+  assert.throws(() => ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-other' }), /还没有 base/)
+  passed++; console.log('ok', passed, 'ctx_inspect: 没有 base 的会话报错')
+  // 只有 marker 一条、之后没有内容时的空态提示
+  const in2Dir = path.join(inSessions, '--E-rpg-dsh-dafeiyu--', 'session-inspect2'); fs.mkdirSync(in2Dir, { recursive: true })
+  fs.writeFileSync(path.join(inState, 'sessions.json'), JSON.stringify({ 'session-inspect': { title: '排障测试', cwd: inWd }, 'session-inspect2': { title: '空态测试', cwd: inWd } }))
+  fs.writeFileSync(path.join(in2Dir, 'session.v4.jsonl.zstd'), Buffer.concat([
+    zlib.zstdCompressSync(Buffer.from(JSON.stringify({ ...inHeader, id: 'session-inspect2' }) + '\n', 'utf8'), inOpts),
+    zlib.zstdCompressSync(Buffer.from(JSON.stringify({ seq: 0, type: 'user/message', time: IT0, data: { id: 'u0', role: 'user', content: [{ type: 'text', text: inOldTag }], source: { kind: 'user' } }, surfaceOp: 'append' }) + '\n', 'utf8'), inOpts),
+  ]))
+  ctxInit({ config: inCfg, stateDir: inState, sid: 'session-inspect2', baseText: inBase, marker: inOldTag })
+  saveTagState(inState, 'session-inspect2', { next: 301, entries: { '0': { tag: inOldTag, t: '2026-12-19T12:00:00+08:00', kind: 'text' } }, order: ['0'] })
+  const inResEmpty = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect2', includeBase: true })
+  ok('ctx_inspect: marker 之后没有内容时给提示并可选带 base', inResEmpty.text.includes('marker 之后没有可显示的内容') && inResEmpty.text.includes(inBase))
 }
 
 // 20. 标题取不到回退：有配置自动开 extendMatch；无配置不改并写异常提示

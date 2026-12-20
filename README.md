@@ -27,7 +27,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ## 状态（2026-12-19）
 
-核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（177 项，含假上游端到端；zstd 瘦身测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
+核心模块已接入 DSH 本地运行（插件在 profile 里 link: 到本项目，代理 127.0.0.1:18900）。自测跑 node test/run.mjs（200 项，含假上游端到端；zstd 瘦身/排障读取测试需要 Node 24 的内置 zstd，旧的 Node 会跳过）。
 
 ## 目录
 
@@ -49,6 +49,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 | `src/context/append.mjs` | ctx_append：按 marker 区间从会话日志取原文按段头追加进 base（清标签、跳过注入与工具输出，不改 meta/marker） |
 | `src/extend/move.mjs` | 会话搬家 ctx_move：把原会话已处理的 base/meta 复制给目标会话并换 marker（覆盖前先备份） |
 | `src/extend/thin.mjs` | zstd 会话日志瘦身 ctx_thin：清理目标会话日志开头到其 base marker 之间已被覆盖的内容（逐帧解压、重编号后写回，先备份） |
+| `src/extend/inspect.mjs` | 排障读取 ctx_inspect：只读目标会话「base marker 之后」的原始日志内容（原话/回复/工具调用/工具输出），可选 includeBase 一并返回 base 全文 |
 | `src/extend/thin-on-exit.mjs` | 一次性脚本：`node thin-on-exit.mjs <sid> <是否拉起DSH：true\|false>`——延迟 15 秒关闭 DSH、等它退出后只对指定 sid 调 ctxThin（先备份原日志），第二个参数为 true 时重新拉起 DSH；非常驻、无配置项，日志写 `state/thin-on-exit.log` |
 | `src/extend/README.md` | 拓展层：会话搬家、zstd 会话日志瘦身、DSH 退出后瘦身指定会话（thin-on-exit）、用户拓展使用技巧 |
 | `src/extend/USER-TIPS.md` | 用户可主动利用本功能做什么的技巧与经验 |
@@ -72,7 +73,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ### 使用
 
-装好后不用做别的：正常在 DSH 里对话，代理每个请求自动做替换、给 user 消息打 marker 标签、增量提醒和 token 监控。模型可以调用 `ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_toggle`、`ctx_append` 这些工具。处理规则、工具说明和流程见 `docs/DESIGN.md` 以及对应功能文档。
+装好后不用做别的：正常在 DSH 里对话，代理每个请求自动做替换、给 user 消息打 marker 标签、增量提醒和 token 监控。模型可以调用 `ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_inspect`、`ctx_toggle`、`ctx_append` 这些工具。处理规则、工具说明和流程见 `docs/DESIGN.md` 以及对应功能文档。
 
 替换失败（有 base 但找不到 marker、base/meta 损坏或替换出错）时默认**不静默透传**：本轮直接返回错误提示「本会话上下文替换功能异常…请交由其它会话排查处理，或禁用本会话的上下文替换」。只有把配置 `replace.passThroughOnError` 设为 `true` 才恢复旧行为（原样转发全量上下文，可能上下文爆掉/长时间压缩/丢信息）。单会话禁用/启用可用 `ctx_toggle`。
 
@@ -101,8 +102,8 @@ node src/proxy/proxy.mjs --config config/config.json
 4. **工具挂载 API**：`defineTool`（参数是字段名到 schema 的映射，不是 JSON Schema）、`agent.ctx.tools.register`、`ctx.agents.list()`、`ctx.get('sessionTitle').get()`（返回对象取 `.title`）。这些变了 → 工具挂不上或标题取不到；升级后看日志有没有「挂上下文处理工具失败」、文件名是否退回 `<sid>.md`。标题取不到只是命名变差，替换本身不受影响。
 5. **原生压缩**：要求 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时用 internal/config hook 自动禁用）。DSH 改这两个插件名/配置项，或新增别的压缩 → 可能两边都动上下文，需要重新关掉新的压缩。
 6. **全局设置**：代理每轮自己从磁盘读 `globalSettingsFiles`（默认 `$DSH_HOME\AGENTS.md`）并包成 system-reminder 放在 base 前面，不依赖 DSH 怎么注入全局设置。只要文件路径和 `DSH_HOME` 不变就不受影响。
-7. **会话日志格式（只有 `ctx_thin` 和 `thin-on-exit.mjs` 脚本依赖）**：v4 的 `session.v4.jsonl.zstd`、逐帧 zstd、事件类型与打开时关系校验规则（`user/message`、`assistant/message`、`tool/result`、`turn/start`、`agent/inbox/spliced`、`session/title`、会话设置事件等）。DSH 换日志版本或改校验规则 → `ctx_thin` 会报「只支持 v4 / 校验未通过」拒绝写；其它功能不受影响。升级后先拿一个副本干跑或等真机验证。
-8. **Node zstd**：`ctx_thin` 和 `thin-on-exit.mjs` 脚本需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有 `ctx_thin` 不可用（`thin-on-exit.mjs` 的 worker 会自动换成 DSH 运行时里的 node24）。
+7. **会话日志格式（只有 `ctx_thin`、`ctx_inspect` 和 `thin-on-exit.mjs` 脚本依赖）**：v4 的 `session.v4.jsonl.zstd`、逐帧 zstd、事件类型与打开时关系校验规则（`user/message`、`assistant/message`、`tool/result`、`turn/start`、`agent/inbox/spliced`、`session/title`、会话设置事件等）。DSH 换日志版本或改校验规则 → `ctx_thin` 会报「只支持 v4 / 校验未通过」拒绝写、`ctx_inspect` 会读不了；其它功能不受影响。升级后先拿一个副本干跑或等真机验证。
+8. **Node zstd**：`ctx_thin`、`ctx_inspect` 和 `thin-on-exit.mjs` 脚本需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有这两个工具不可用（`thin-on-exit.mjs` 的 worker 会自动换成 DSH 运行时里的 node24）。
 9. **DSH 内部标题请求的排除**：按固定文本前缀（`Generate the session title from this JSON array` / `Update the session title from this JSON object`）跳过，见 `src\proxy\proxy.mjs` 的 `isSessionTitleRequest`。DSH 改这段文案 → 标题请求会被当普通请求打标签、记 usage（不致命，但会多出提醒和用量）。
 
 一句话：头不变、模型请求仍走（`proxy.providerLoadMode` 指定的）llm provider 的 baseURL、工具 API 不变，替换、提醒、token 监控就基本照常；日志格式只影响 `ctx_thin` 和 `thin-on-exit.mjs` 脚本，标题 API 只影响会话名。

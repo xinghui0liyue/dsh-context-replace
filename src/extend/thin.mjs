@@ -66,11 +66,11 @@ function requireZstd() {
 }
 
 // 逐帧解压：第 0 帧只有一行 header（type=session），其余帧每行一个事件 JSON。
-export function decompressLog(logPath) {
+export function decompressLog(logPath, opts = {}) {
   requireZstd()
   const buf = fs.readFileSync(logPath)
   const scan = scanZstdFrames(buf)
-  if (scan.tornStart !== undefined) throw new Error('会话日志尾部有未完整的帧（可能仍在写入），无法瘦身')
+  if (scan.tornStart !== undefined && opts.allowTorn !== true) throw new Error('会话日志尾部有未完整的帧（可能仍在写入），无法瘦身')
   if (!scan.frames.length) throw new Error('会话日志是空的')
   const texts = scan.frames.map((f) => zlib.zstdDecompressSync(buf.subarray(f.start, f.end)).toString('utf8'))
   const headerLines = texts[0].split(/\r?\n/).map((l) => l.trim()).filter(Boolean)

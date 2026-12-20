@@ -2,7 +2,7 @@
 
 存放与上下文替换相关的拓展功能：
 
-文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`thin-on-exit.mjs`（DSH 退出后瘦身指定会话的一次性脚本，见下文「DSH 退出后瘦身指定会话」）。
+文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`inspect.mjs`（排障读取 ctx_inspect：读目标会话 marker 之后的原始日志内容）、`thin-on-exit.mjs`（DSH 退出后瘦身指定会话的一次性脚本，见下文「DSH 退出后瘦身指定会话」）。
 
 ## 会话搬家（move.mjs，2026-12-19 已做）
 
@@ -80,3 +80,12 @@ node E:\rpg\dsh\publish\dsh-context-replace\src\extend\thin-on-exit.mjs <sid> <�
 ## 用户拓展使用技巧
 
 见同目录 `USER-TIPS.md`：列用户可主动利用本功能做什么（处理上下文污染、清掉过期规则 / 经验 / 结论等）。
+
+## 排障读取：marker 之后的内容（inspect.mjs，2026-12-20 已做）
+
+工具 `ctx_inspect(sid, includeBase?, limit?, maxChars?)`：**只读**，不改 base/meta/log/tags 任何文件。用途是「会话出问题/开发出问题」时的排障：读目标会话 **base marker 之后** 尚未折进 base 的原始会话日志（也就是出事时的现场，含工具调用参数与工具输出报错），可选把目标会话的 base 全文一起带回来（`includeBase=true`）。
+
+- 起点：用目标会话 meta.marker 在日志里定位 marker 消息（ctxmark 标签按 tags 分配时间找，原文片段按原文找，复用 `thin.mjs` 的 `locateMarker`），从那条消息的 seq 读到日志末尾。
+- 内容：`user/message` 文本（清 ctxmark 标签，带 `kind=…` 标注）、`assistant/message` 的 text 与 tool-call（名字+参数）、`tool/result`（带工具名，`isError` 标注 `[isError]`）；跳过 thinking/reasoning 与 turn/step 等系统事件。每项默认截到 3000 字符；整份默认最多 48000 字符、超限保留最近的项并说明省略了更早多少项；`limit` 控制最多显示几项（保留最近）。
+- 边界：目标会话没有 base/meta → 报错「该会话还没有 base/meta…」；base 停用（`_disable`）也能读；目标会话正在运行写日志时尾部残帧忽略（`decompressLog(..., { allowTorn: true })`）；只支持 v4 日志和带内置 zstd 的 Node 24。marker 之后没有可显示内容时给提示（可能刚做过增量、现场已折进 base，可 `includeBase=true`）。
+- 为什么只读 marker 之后：整理过的 base 是压缩后的结论、不含操作细节；marker 之后是尚未处理的原始事件，排障要的「那一步到底执行了什么、报错在哪一行」都在那里。和 `ctx_thin` 兼容——瘦身清掉的是 marker 之前，marker 之后完整保留。base 用久了可能很大（保守/中立档不动旧段），所以 base 内容做成可选参数而不是默认带。
