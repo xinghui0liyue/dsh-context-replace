@@ -17,6 +17,7 @@ import { fixMissingTitleExtendMatch } from '../src/replace/title-fallback.mjs'
 import { ctxMove } from '../src/extend/move.mjs'
 import { ctxThin, scanLogFrames } from '../src/extend/thin.mjs'
 import { ctxInspect } from '../src/extend/inspect.mjs'
+import { ctxSearch } from '../src/extend/search.mjs'
 import { parseArgs, runThinOnExit, buildWorkerCommandLine } from '../src/extend/thin-on-exit.mjs'
 import zlib from 'node:zlib'
 import { startProxy, healthCheck, INSTANCE, isSessionTitleRequest, resolveMarker, tagsAligned } from '../src/proxy/proxy.mjs'
@@ -834,6 +835,63 @@ if (typeof zlib.zstdCompressSync === 'function') {
   saveTagState(inState, 'session-inspect2', { next: 301, entries: { '0': { tag: inOldTag, t: '2026-12-19T12:00:00+08:00', kind: 'text' } }, order: ['0'] })
   const inResEmpty = ctxInspect({ config: inCfg, stateDir: inState, sessionsRoot: inSessions, sid: 'session-inspect2', includeBase: true })
   ok('ctx_inspect: marker 之后没有内容时给提示并可选带 base', inResEmpty.text.includes('marker 之后没有可显示的内容') && inResEmpty.text.includes(inBase))
+}
+
+// 19c. ctx_search：按关键词在 zstd 原始日志里查过去的消息（只读，不要求有 base）
+if (typeof zlib.zstdCompressSync === 'function') {
+  const seDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctxrep-search-'))
+  const seWd = path.join(seDir, 'wd'); fs.mkdirSync(seWd, { recursive: true })
+  const seState = path.join(seDir, 'state'); fs.mkdirSync(seState, { recursive: true })
+  const seSessions = path.join(seDir, 'sessions')
+  const seLogDir = path.join(seSessions, '--E-rpg-dsh-dafeiyu--', 'session-search'); fs.mkdirSync(seLogDir, { recursive: true })
+  fs.writeFileSync(path.join(seState, 'sessions.json'), JSON.stringify({ 'session-search': { title: '搜索测试', cwd: seWd } }))
+  const seCfg = { baseDir: '', filenameWithSessionName: true, extendMatch: false, sessionsRoot: seSessions }
+  const ST0 = Date.parse('2026-12-20T10:00:00+08:00')
+  let sq = 0
+  const mkS = (type, data, tm) => ({ seq: sq++, type, time: tm !== undefined ? tm : ST0 + sq * 1000, data, surfaceOp: 'append' })
+  const longText = '前面无关内容' + '甲'.repeat(120) + '缓存淘汰策略的关键一句话' + '乙'.repeat(120) + '后面无关内容'
+  const seEvents = [
+    mkS('user/message', { id: 'u0', role: 'user', content: [{ type: 'text', text: '<ctxmark p="dsh-context-replace" t="10:00:00">0400</ctxmark>\n第一条用户原话 alpha' }], source: { kind: 'user' } }, ST0),
+    mkS('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: '思考里的秘密词 zeta' }, { type: 'text', text: '回复里提到缓存淘汰策略' }, { type: 'tool-call', id: 'c1', name: 'pwsh', arguments: '{"command":"echo boom"}' }] } }, ST0 + 1000),
+    mkS('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'boom: 报错行 42 缓存淘汰' }], isError: true } }, ST0 + 2000),
+    mkS('user/message', { id: 'u1', role: 'user', content: [{ type: 'text', text: '<system-reminder>注入块里的秘密词 omega</system-reminder>' }, { type: 'text', text: longText }], source: { kind: 'user' } }, ST0 + 3000),
+    mkS('assistant/message', { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '最后一条回复 缓存淘汰 收尾' }] } }, ST0 + 4000),
+  ]
+  const seHeader = { type: 'session', version: 4, id: 'session-search', createdAt: 1, cwd: seWd, isSeeded: false, delegationDepth: 0 }
+  const seOpts = { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } }
+  const seLogPath = path.join(seLogDir, 'session.v4.jsonl.zstd')
+  const seLogBytes = Buffer.concat([
+    zlib.zstdCompressSync(Buffer.from(JSON.stringify(seHeader) + '\n', 'utf8'), seOpts),
+    ...seEvents.map((e) => zlib.zstdCompressSync(Buffer.from(JSON.stringify(e) + '\n', 'utf8'), seOpts)),
+  ])
+  fs.writeFileSync(seLogPath, seLogBytes)
+  // 没有 base 也能搜（不调 ctxInit）
+  const seRes = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: '缓存淘汰' })
+  ok('ctx_search: 无 base 也能搜；默认只搜原话与回复正文（3 条命中，不含工具输出）', seRes.ok === true && seRes.matchedCount === 3 && seRes.shownCount === 3 && !seRes.text.includes('boom: 报错行 42') && seRes.text.includes('回复里提到缓存淘汰策略') && seRes.text.includes('最后一条回复 缓存淘汰 收尾'))
+  const seAlpha = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'alpha' })
+  ok('ctx_search: 清掉 ctxmark 标签仍能命中原话，结果不含标签/注入/思考', seAlpha.matchedCount === 1 && seAlpha.text.includes('第一条用户原话 alpha') && !seAlpha.text.includes('<ctxmark') && !seAlpha.text.includes('注入块里的秘密词') && !seAlpha.text.includes('zeta'))
+  const seOmega = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'omega' })
+  ok('ctx_search: 注入块里的词搜不到（0 条）', seOmega.matchedCount === 0 && seOmega.text.includes('没有匹配的消息'))
+  const seZeta = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'zeta' })
+  ok('ctx_search: 思考里的词搜不到（0 条）', seZeta.matchedCount === 0)
+  const seTag = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'ctxmark' })
+  ok('ctx_search: 标签文本已清，搜不到（0 条）', seTag.matchedCount === 0)
+  const seTools = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'boom', includeTools: true })
+  ok('ctx_search: includeTools=true 搜到工具调用参数与工具输出（带 [isError]）', seTools.matchedCount === 2 && seTools.text.includes('tool_call pwsh') && seTools.text.includes('tool_result pwsh [isError]') && seTools.text.includes('boom: 报错行 42'))
+  const seLim = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: '缓存淘汰', limit: 2 })
+  ok('ctx_search: limit 取最近 N 条并说明省略更早的', seLim.matchedCount === 3 && seLim.shownCount === 2 && seLim.dropped === 1 && seLim.text.includes('更早的 1 条省略') && seLim.text.includes('最后一条回复 缓存淘汰 收尾') && !seLim.text.includes('回复里提到缓存淘汰策略'))
+  const seAnd = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: '最后 收尾' })
+  const seAnd0 = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'alpha 收尾' })
+  ok('ctx_search: 多个词空格分隔是 AND（全命中才匹配）', seAnd.matchedCount === 1 && seAnd0.matchedCount === 0)
+  const seUp = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: 'ALPHA' })
+  ok('ctx_search: 大小写不敏感', seUp.matchedCount === 1 && seUp.text.includes('第一条用户原话 alpha'))
+  const seClip = ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: '缓存淘汰', chars: 40 })
+  const seClipItem = seClip.items.find((x) => x.seq === 3)
+  ok('ctx_search: chars 截短以命中词为中心（前后带 …，标注已截短）', !!seClipItem && seClipItem.clipped === true && seClipItem.chars === longText.length && seClip.text.includes('…') && seClip.text.includes('缓存淘汰策略的关键一句话') && seClip.text.includes('已截短'))
+  ok('ctx_search: 只读，不改日志文件', fs.readFileSync(seLogPath).equals(seLogBytes))
+  assert.throws(() => ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-search', terms: '   ' }), /terms 必填/)
+  assert.throws(() => ctxSearch({ config: seCfg, stateDir: seState, sessionsRoot: seSessions, sid: 'session-no-such', terms: 'x' }), /找不到|不存在/)
+  passed += 2; console.log('ok', passed, 'ctx_search: 缺 terms 报错、会话日志不存在报错')
 }
 
 // 20. 标题取不到回退：有配置自动开 extendMatch；无配置不改并写异常提示

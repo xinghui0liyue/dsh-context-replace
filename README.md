@@ -50,6 +50,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 | `src/extend/move.mjs` | 会话搬家 ctx_move：把原会话已处理的 base/meta 复制给目标会话并换 marker（覆盖前先备份） |
 | `src/extend/thin.mjs` | zstd 会话日志瘦身 ctx_thin：清理目标会话日志开头到其 base marker 之间已被覆盖的内容（逐帧解压、重编号后写回，先备份） |
 | `src/extend/inspect.mjs` | 排障读取 ctx_inspect：只读目标会话「base marker 之后」的原始日志内容（原话/回复/工具调用/工具输出），可选 includeBase 一并返回 base 全文 |
+| `src/extend/search.mjs` | 原文搜索 ctx_search：只读在目标会话 zstd 原始日志里按关键词查过去的消息，取最近 N 条（默认 8）每条截短（默认 200 字）；不建索引、不走向量；可选 includeTools 搜工具调用与工具输出 |
 | `src/extend/thin-on-exit.mjs` | 一次性脚本：`node thin-on-exit.mjs <sid> <是否拉起DSH：true\|false>`——延迟 15 秒关闭 DSH、等它退出后只对指定 sid 调 ctxThin（先备份原日志），第二个参数为 true 时重新拉起 DSH；非常驻、无配置项，日志写 `state/thin-on-exit.log` |
 | `src/extend/README.md` | 拓展层：会话搬家、zstd 会话日志瘦身、DSH 退出后瘦身指定会话（thin-on-exit）、用户拓展使用技巧 |
 | `src/extend/USER-TIPS.md` | 用户可主动利用本功能做什么的技巧与经验 |
@@ -73,7 +74,7 @@ DeepSeek Harness 的上下文整片替换（自建）。
 
 ### 使用
 
-装好后不用做别的：正常在 DSH 里对话，代理每个请求自动做替换、给 user 消息打 marker 标签、增量提醒和 token 监控。模型可以调用 `ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_inspect`、`ctx_toggle`、`ctx_append` 这些工具。处理规则、工具说明和流程见 `docs/DESIGN.md` 以及对应功能文档。
+装好后不用做别的：正常在 DSH 里对话，代理每个请求自动做替换、给 user 消息打 marker 标签、增量提醒和 token 监控。模型可以调用 `ctx_process`、`ctx_status`、`ctx_init`、`ctx_incr`、`ctx_check`、`ctx_move`、`ctx_thin`、`ctx_inspect`、`ctx_search`、`ctx_toggle`、`ctx_append` 这些工具。处理规则、工具说明和流程见 `docs/DESIGN.md` 以及对应功能文档。
 
 替换失败（有 base 但找不到 marker、base/meta 损坏或替换出错）时默认**不静默透传**：本轮直接返回错误提示「本会话上下文替换功能异常…请交由其它会话排查处理，或禁用本会话的上下文替换」。只有把配置 `replace.passThroughOnError` 设为 `true` 才恢复旧行为（原样转发全量上下文，可能上下文爆掉/长时间压缩/丢信息）。单会话禁用/启用可用 `ctx_toggle`。
 
@@ -102,8 +103,20 @@ node src/proxy/proxy.mjs --config config/config.json
 4. **工具挂载 API**：`defineTool`（参数是字段名到 schema 的映射，不是 JSON Schema）、`agent.ctx.tools.register`、`ctx.agents.list()`、`ctx.get('sessionTitle').get()`（返回对象取 `.title`）。这些变了 → 工具挂不上或标题取不到；升级后看日志有没有「挂上下文处理工具失败」、文件名是否退回 `<sid>.md`。标题取不到只是命名变差，替换本身不受影响。
 5. **原生压缩**：要求 `compaction-basic` 的 `config.auto: false` 与 `command-compact` 的 `disabled: true`（插件启动时用 internal/config hook 自动禁用）。DSH 改这两个插件名/配置项，或新增别的压缩 → 可能两边都动上下文，需要重新关掉新的压缩。
 6. **全局设置**：代理每轮自己从磁盘读 `globalSettingsFiles`（默认 `$DSH_HOME\AGENTS.md`）并包成 system-reminder 放在 base 前面，不依赖 DSH 怎么注入全局设置。只要文件路径和 `DSH_HOME` 不变就不受影响。
-7. **会话日志格式（只有 `ctx_thin`、`ctx_inspect` 和 `thin-on-exit.mjs` 脚本依赖）**：v4 的 `session.v4.jsonl.zstd`、逐帧 zstd、事件类型与打开时关系校验规则（`user/message`、`assistant/message`、`tool/result`、`turn/start`、`agent/inbox/spliced`、`session/title`、会话设置事件等）。DSH 换日志版本或改校验规则 → `ctx_thin` 会报「只支持 v4 / 校验未通过」拒绝写、`ctx_inspect` 会读不了；其它功能不受影响。升级后先拿一个副本干跑或等真机验证。
-8. **Node zstd**：`ctx_thin`、`ctx_inspect` 和 `thin-on-exit.mjs` 脚本需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有这两个工具不可用（`thin-on-exit.mjs` 的 worker 会自动换成 DSH 运行时里的 node24）。
+7. **会话日志格式（只有 `ctx_thin`、`ctx_inspect`、`ctx_search` 和 `thin-on-exit.mjs` 脚本依赖）**：v4 的 `session.v4.jsonl.zstd`、逐帧 zstd、事件类型与打开时关系校验规则（`user/message`、`assistant/message`、`tool/result`、`turn/start`、`agent/inbox/spliced`、`session/title`、会话设置事件等）。DSH 换日志版本或改校验规则 → `ctx_thin` 会报「只支持 v4 / 校验未通过」拒绝写、`ctx_inspect` 会读不了；其它功能不受影响。升级后先拿一个副本干跑或等真机验证。
+8. **Node zstd**：`ctx_thin`、`ctx_inspect`、`ctx_search` 和 `thin-on-exit.mjs` 脚本需要带内置 zstd 的 Node 24（DSH 运行时那个）。运行环境换成没有 zstd 的 Node → 只有这两个工具不可用（`thin-on-exit.mjs` 的 worker 会自动换成 DSH 运行时里的 node24）。
 9. **DSH 内部标题请求的排除**：按固定文本前缀（`Generate the session title from this JSON array` / `Update the session title from this JSON object`）跳过，见 `src\proxy\proxy.mjs` 的 `isSessionTitleRequest`。DSH 改这段文案 → 标题请求会被当普通请求打标签、记 usage（不致命，但会多出提醒和用量）。
 
 一句话：头不变、模型请求仍走（`proxy.providerLoadMode` 指定的）llm provider 的 baseURL、工具 API 不变，替换、提醒、token 监控就基本照常；日志格式只影响 `ctx_thin` 和 `thin-on-exit.mjs` 脚本，标题 API 只影响会话名。
+
+
+## 后续可添加功能
+
+> 待评估后加入本插件（或另起项目）的方向。2026-12-20 主人定：以下条目统一归到这里；做到本插件里还是新起 git 项目，到时候再定。1–3 从 Pi Agent 压缩机制对比（BV1AgUaziEhr）记入，4–6 从待办并入。
+
+1. **轮内切分（split turn）兜底**：单个 turn（一次用户输入 + 连续工具调用）本身就撑爆上下文预算时，允许在 assistant 消息边界把这一轮切开，前半折进 base、后半保留原文。现状：marker 只能落消息边界、要求成对工具调用不拆，没有轮内切分这条兜底。
+2. **保留最近原文的硬保障**：现在每次增量把 marker 之前整段交给模型按档位整理，最近原文只靠规则保护（激进档可动刚发生不久的原话）。可借鉴 Pi：处理时强制原样保留最近 N token 的原文（按窗口比例或可配固定值），不交给模型整理。
+3. **代码扫描生成文件台账**：处理时用脚本扫本区间内的读写 / 编辑工具调用（含脚本里的嵌套调用），跨轮累加生成「只读文件 / 修改过的文件」清单贴进 base，防多轮整理后文件信息失真。现在 base 里的路径靠模型按规则自己记。
+4. **截断续读标记展开**（2026-12-15 主人提）：读大文件时 read 结果被截断要下一步才知道，多两步（看大小/行数、分块续读）；把续读挪到请求层替换就能省掉。方案（细实现开发时再定）：改 read 或参照 read 做新工具，额外提供「额外读取上限」和「截断后是否额外读取」开关；工具调用内发现被截断就留一个标记，替换层见到标记就把剩余内容展开进去（标记带路径和已读 offset/行数，只补剩余部分；目标文件剩余量没超上限就放进去，超了给一句「目标文件异常庞大」说明；替换层没生效时标记原样留在结果里兜底）；请求层临时展开、不写回日志；优先挂替换层，不改 read（升级会冲）。
+5. **索引读文档方式调整**（2026-12-19 主人提，方向待讨论）：按按索引读、要不要在文档变更后提示重读；先讨论定了再做。
+6. **无反馈子代理功能开发及子代理使用须知**（2026-12-14 主人定）：开发一个不走 DSH 内置 subagent 结算通知的子代理功能（脚本或插件直调模型 API，自带 system 和工具循环，可配置是否返回信息）；固定的开发步骤交给它，结果落文件、不往父会话发通知，父节点要验再自己去读那一小段。使用须知：父节点上下文大、这一步要背多次全上下文请求或有长中间输出、且任务能靠一段描述完成时才用子代理；需要中途判断/追问或结果必须回父节点参与下一步决策用内置 subagent；步骤固定、结果可落文件验、不需要即时进父节点上下文用无反馈子代理；另记异常处理（发现异常时要补什么信息、是否不再适合用无反馈子代理）。

@@ -2,7 +2,7 @@
 
 存放与上下文替换相关的拓展功能：
 
-文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`inspect.mjs`（排障读取 ctx_inspect：读目标会话 marker 之后的原始日志内容）、`thin-on-exit.mjs`（DSH 退出后瘦身指定会话的一次性脚本，见下文「DSH 退出后瘦身指定会话」）。
+文件：`move.mjs`（会话搬家 ctx_move）、`thin.mjs`（zstd 会话日志瘦身 ctx_thin）、`inspect.mjs`（排障读取 ctx_inspect：读目标会话 marker 之后的原始日志内容）、`search.mjs`（原文搜索 ctx_search：按关键词查过去的消息）、`thin-on-exit.mjs`（DSH 退出后瘦身指定会话的一次性脚本，见下文「DSH 退出后瘦身指定会话」）。
 
 ## 会话搬家（move.mjs，2026-12-19 已做）
 
@@ -89,3 +89,13 @@ node E:\rpg\dsh\publish\dsh-context-replace\src\extend\thin-on-exit.mjs <sid> <�
 - 内容：`user/message` 文本（清 ctxmark 标签，带 `kind=…` 标注）、`assistant/message` 的 text 与 tool-call（名字+参数）、`tool/result`（带工具名，`isError` 标注 `[isError]`）；跳过 thinking/reasoning 与 turn/step 等系统事件。每项默认截到 3000 字符；整份默认最多 48000 字符、超限保留最近的项并说明省略了更早多少项；`limit` 控制最多显示几项（保留最近）。
 - 边界：目标会话没有 base/meta → 报错「该会话还没有 base/meta…」；base 停用（`_disable`）也能读；目标会话正在运行写日志时尾部残帧忽略（`decompressLog(..., { allowTorn: true })`）；只支持 v4 日志和带内置 zstd 的 Node 24。marker 之后没有可显示内容时给提示（可能刚做过增量、现场已折进 base，可 `includeBase=true`）。
 - 为什么只读 marker 之后：整理过的 base 是压缩后的结论、不含操作细节；marker 之后是尚未处理的原始事件，排障要的「那一步到底执行了什么、报错在哪一行」都在那里。和 `ctx_thin` 兼容——瘦身清掉的是 marker 之前，marker 之后完整保留。base 用久了可能很大（保守/中立档不动旧段），所以 base 内容做成可选参数而不是默认带。
+
+## 原文搜索：按关键词查过去的消息（search.mjs，2026-12-20 已做）
+
+工具 `ctx_search(terms, sid?, limit?, chars?, includeTools?)`：**只读**，不改任何文件。用途是「翻过去的事」——在目标会话的 zstd 原始会话日志里**按原话查找**，取最近匹配的若干条、每条截短返回。思路来自 BV17txd6QEK1「按原话查找」的结论：不建向量、不画关系图、不另建索引，直接在原文里找，只带回 8 条、每条 200 字左右。
+
+- 和 `ctx_inspect` 互补：inspect 读 marker 之后的现场；search 读整份日志，早已折进 base 的原文也能搜到。和 recall / trace 的区别：它查 zstd 会话日志原文，不依赖记忆库是否收录。
+- 匹配：`terms` 必填，空格分隔多个词时全部命中才匹配（AND），字面匹配、大小写不敏感。`limit` 默认 8（取最近匹配的，输出按 seq 升序排列）；`chars` 默认 200（超过时以第一个命中词为中心截取，前后加 …）；`includeTools=true` 时也搜 assistant 的 tool-call（名字+参数）与 tool/result（带工具名、`[isError]` 标注），默认只搜用户原话与 assistant 回复正文。
+- 内容：跳过 thinking/reasoning 与 turn/step 等系统事件；跳过系统注入块（system-reminder、记忆预激活、念头注入等）；清掉 ctxmark 标签；user/message 带 `kind=…` 标注。不要求目标会话有 base/meta（直接 `findSessionLog` + `decompressLog({ allowTorn: true })`，正在写日志的会话尾部残帧忽略）。
+- 边界：只支持 v4 日志、非 seeded 会话，需带内置 zstd 的 Node 24；**做过 `ctx_thin` 的会话，marker 之前的旧日志已被清理（只剩 `_zstd_` 备份），搜不到那段**（空命中时输出里也会提示）。
+- 测试：`node test/run.mjs` 的 19c 节。
