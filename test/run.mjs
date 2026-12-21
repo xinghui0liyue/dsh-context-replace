@@ -87,12 +87,14 @@ const base1 = '## base v1\n\n第一版整理内容。用户原话和回复正文
 const marker1 = 'type="text" time="2026-12-18 12:00:01">m111</acp>'
 const res1 = ctxInit({ config: cfg, stateDir, sid: 'session-abc', baseText: base1, marker: marker1 })
 ok('ctx_init: 落盘', res1.ok === true && res1.basePath.endsWith('测试_ A_B_session-abc.md') && res1.bytes === Buffer.byteLength(base1))
+ok('ctx_init: 返回带自动校验 check', res1.check && res1.check.ok === true && Array.isArray(res1.check.problems) && res1.check.problems.length === 0)
 let chk = ctxCheck({ config: cfg, stateDir, sid: 'session-abc' })
 ok('ctx_check: PASS', chk.ok === true && chk.problems.length === 0)
 const base2 = base1 + '\n\n## 新增一段\n\n第二版追加的内容，保持第一版不动。'
 const marker2 = 'type="text" time="2026-12-18 12:05:00">m222</acp>'
 const res2 = ctxIncr({ config: cfg, stateDir, sid: 'session-abc', baseText: base2, marker: marker2 })
 ok('ctx_incr: 增量落盘', res2.ok === true && res2.bytes === Buffer.byteLength(base2))
+ok('ctx_incr: 返回带自动校验 check', res2.check && res2.check.ok === true && Array.isArray(res2.check.problems) && res2.check.problems.length === 0)
 chk = ctxCheck({ config: cfg, stateDir, sid: 'session-abc' })
 ok('ctx_check: 增量后 PASS', chk.ok === true)
 assert.throws(() => ctxIncr({ config: cfg, stateDir, sid: 'session-abc', baseText: base2, marker: marker2 }), /新 marker/)

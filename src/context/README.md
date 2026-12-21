@@ -6,7 +6,7 @@
 
 内置规则分两部分：
 
-- **怎么做 + 格式**（三档共用）：调 `ctx_process` 拿新旧 marker 和规则 → 按量整理 → 写回 base 再调 `ctx_incr` / `ctx_init` 提交 → `ctx_check` 校验；段头格式、不抄 `<ctxmark …>` 标签、不留结构字样、marker 不进 base。增量要含旧 marker 那条（它还不在 base 里），不含新 marker 那条。过程不读 state 下的 tags 文件或 proxy.log——那是排障/验证才用的。
+- **怎么做 + 格式**（三档共用）：调 `ctx_process` 拿新旧 marker 和规则 → 按量整理 → 写回 base 再调 `ctx_incr` / `ctx_init` 提交（提交时内部自动跑一次 `ctx_check`，结果在返回的 `check` 里，不用再单独调）；段头格式、不抄 `<ctxmark …>` 标签、不留结构字样、marker 不进 base。增量要含旧 marker 那条（它还不在 base 里），不含新 marker 那条。过程不读 state 下的 tags 文件或 proxy.log——那是排障/验证才用的。
 - **内容规则**（三档）：
   1. 激进：中立 + 对用户消息及 DSH 回复正文按判断删改的许可——这条信息已经没用了才合并 / 修改 / 删除（是许可不是要求，拿不准就留）。
   2. 中立（旧文档正常规则）：用户消息和 DSH 回复正文一个字不改（非保护内容任何档都能删改：系统注入、空消息、思考、工具调用、工具输出等）；定义、按块过滤、必须留、废弃任务、旧段结论、思考语言都照旧规则。
@@ -38,3 +38,5 @@ marker 由代理每轮注入标签、`ctx_process` 返回，不再由模型挑�
 ## append.mjs（ctx_append）
 
 按 marker 区间从会话日志取原文，按段头直接追加进 base：旧 marker 那条消息（含）到新 marker 那条之前（不含）。只取 `user/message`（source.kind 为 user / plugin:dsh-talk / plugin:dsh-onebot）的 text 块和 `assistant/message` 的回复正文；按块跳过 `<system-reminder>` 注入；清掉 `<ctxmark …>` 标签；跳过工具输出、空消息。段头 `--- [seqN] role (时间) ---`。不改 meta/marker（追加后由模型删改判断，再调 `ctx_incr` 提交）。marker 定位复用 `src/extend/thin.mjs` 的 `locateMarker`（marker 是 ctxmark 标签时读 `state/tags/<sid>.json` 的分配时间，在日志里找 ±120 秒内的事件，找不到 entry 用标签的时分秒推日期；marker 是原文片段时按原文在 user/message 文本里找）。只支持已有 base 的会话、v4 会话日志（Node 24 内置 zstd）。
+
+这只是 ctx_append 的自动追加范围，不是 base 的内容边界：判断要留的注入文档、工具输出里的结论，由模型自己写进 base。

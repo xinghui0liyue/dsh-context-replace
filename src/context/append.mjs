@@ -7,6 +7,7 @@ import { findSessionLog, decompressLog, locateMarker } from '../extend/thin.mjs'
 // ctx_append：按 marker 区间从会话日志取原文，直接按段头追加进 base。
 // 只取「用户原话（user 类消息的 text 块）」和「assistant 回复正文（text 块）」，
 // 跳过工具调用、工具输出、系统注入（按 source.kind 和块开头的 system-reminder 判断）、空消息，并清掉 ctxmark 标签。
+// 这只是 ctx_append 的自动追加范围，不是 base 的内容边界：判断要留的注入文档、工具输出里的结论，由模型自己写进 base。
 // 范围：旧 marker 那条消息（含，旧 marker 本身不在 base 里）到新 marker 那条消息之前（不含），与增量处理规则一致。
 // 不改 meta、不改 marker：追加后由模型删改判断，再调 ctx_incr 提交新 marker。
 
@@ -79,7 +80,7 @@ export function ctxAppend({ config, stateDir, sessionsRoot, sid, oldMarker, newM
   if (locNew.seq <= locOld.seq) throw new Error('新 marker 对应的消息不在旧 marker 之后（旧 seq=' + locOld.seq + ' 新 seq=' + locNew.seq + '），无法追加')
   const items = collectSpanItems({ events, fromSeq: locOld.seq, toSeq: locNew.seq })
   if (!items.length) {
-    return { ok: true, changed: false, sid: id, basePath: files.basePath, appended: 0, oldMarker: oldM, newMarker: newM, oldSeq: locOld.seq, newSeq: locNew.seq, hint: '两条 marker 之间没有可追加的用户原话或 assistant 回复正文（标签会被清、工具输出与注入会跳过）。' }
+    return { ok: true, changed: false, sid: id, basePath: files.basePath, appended: 0, oldMarker: oldM, newMarker: newM, oldSeq: locOld.seq, newSeq: locNew.seq, hint: '两条 marker 之间没有可追加的用户原话或 assistant 回复正文（标签会被清、工具输出与注入会跳过；要留的注入文档或结论请自行写进 base）。' }
   }
   const before = fs.readFileSync(files.basePath, 'utf8')
   let out = before.replace(/\s*$/, '\n')
@@ -94,6 +95,6 @@ export function ctxAppend({ config, stateDir, sessionsRoot, sid, oldMarker, newM
     appended: items.length, addedBytes: Buffer.byteLength(out, 'utf8') - Buffer.byteLength(before, 'utf8'),
     baseBytesBefore: Buffer.byteLength(before, 'utf8'), baseBytesAfter: Buffer.byteLength(out, 'utf8'),
     items: list,
-    hint: '已按段头把原文追加到 base 末尾（标签已清，非原话/回复正文的注入和工具输出已跳过）。追加后按规则做删改判断（要保留的段头编号不动），再调 ctx_incr 提交 newMarker；不要忘了 ctx_check。',
+    hint: '已按段头把原文追加到 base 末尾（标签已清，非原话/回复正文的注入和工具输出已跳过；要留的注入文档或结论请自行写进 base）。追加后按规则做删改判断（要保留的段头编号不动），再调 ctx_incr 提交 newMarker（提交时内部会自动校验，不用再单独调 ctx_check）。',
   }
 }

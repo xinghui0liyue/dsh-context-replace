@@ -119,7 +119,7 @@ export function ctxInit({ config, stateDir, sid, baseText, marker, now }) {
   const files = resolveFiles({ config, stateDir, sid })
   if (!files.dir) throw new Error('无法确定 base 目录（没有 cwd 且 baseDir 为空）')
   validateBase({ baseText, marker })
-  return writeBase({ config, stateDir, sid, files, baseText, marker, now })
+  return withCheck(writeBase({ config, stateDir, sid, files, baseText, marker, now }), { config, stateDir, sid })
 }
 
 export function ctxIncr({ config, stateDir, sid, baseText, marker, now }) {
@@ -128,7 +128,13 @@ export function ctxIncr({ config, stateDir, sid, baseText, marker, now }) {
   if (!files.exists) throw new Error('没有已存在的 base，应该用 ctx_init')
   const oldMeta = readMeta(files.metaPath) || {}
   validateBase({ baseText, marker, oldMarker: oldMeta.marker })
-  return writeBase({ config, stateDir, sid, files, baseText, marker, now })
+  return withCheck(writeBase({ config, stateDir, sid, files, baseText, marker, now }), { config, stateDir, sid })
+}
+
+// 提交后自动跑一次 ctxCheck，把结果并入返回：check.ok 为 true（problems 为空）即算完，不用再单独调 ctx_check。
+function withCheck(result, { config, stateDir, sid }) {
+  const check = ctxCheck({ config, stateDir, sid })
+  return { ...result, ok: !!(result.ok && check.ok), check }
 }
 
 export function ctxCheck({ config, stateDir, sid }) {
