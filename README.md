@@ -85,6 +85,11 @@ DeepSeek Harness 的上下文整片替换（自建）。
 - 改完热读，下一轮请求生效；只有 `proxy.enabled` 改了要重启 DSH。
 - **字段说明看 `src\config\README.md`**（唯一说明处）。
 
+### 自定义规则
+
+- 处理规则可以整份替换：`rulesFile` 填自己的规则文件路径（非空时 `processRule` 失效，整份按这个文件来）。参考模板在 `docs/RULES-REFERENCE.md`，末尾附了一份「保守常态 + 每 20 次一次激进」的范例（`<!-- ctx-incr -->` 标记计数、数标记命令、两种模式的步骤），想用可以照抄再改。
+- `rulesApplyMode` 用 `once` 时，规则会写进每个 base 开头（之后不再自动注入）；如果不想每次改规则都去维护 base 里那份副本，可以把同一个规则文件也加进 `globalSettingsFiles`（如 `["$DSH_HOME/AGENTS.md", "$DSH_HOME/context-replace/rules-local.md"]`）：代理每轮把它和全局设置一起放在 base 前面，base 里就不用再放规则副本，改规则也不用动 base。注意两点：① `rulesApplyMode` 是 `inject`（默认）时不要这样加，否则规则会有两份（每轮提醒/工具一份、全局设置一份）；② 规则还不稳定、经常要改的不建议这样做，建议 `rulesApplyMode` 不要用 `once`，改用 `inject`（每轮带规则）。
+
 ### 开发与测试
 
 ```powershell
