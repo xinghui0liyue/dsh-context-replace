@@ -1,14 +1,36 @@
 {
   "name": "dsh-context-replace",
   "version": "0.1.0",
-  "private": true,
-  "description": "Context whole-block replacement for DeepSeek Harness (self-built)",
+  "description": "Replaces the oldest part of a session's context with an editable base file, so each request sends only the base plus recent messages; includes tools to process, append, inspect and slim the base.",
   "license": "MIT",
+  "keywords": [
+    "deepseek",
+    "dsh",
+    "dsh-plugin",
+    "context",
+    "compaction",
+    "session"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xinghui0liyue/dsh-context-replace.git"
+  },
+  "homepage": "https://github.com/xinghui0liyue/dsh-context-replace#readme",
+  "bugs": {
+    "url": "https://github.com/xinghui0liyue/dsh-context-replace/issues"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js"
   },
+  "files": [
+    "lib",
+    "src",
+    "docs",
+    "config",
+    "cordis.patch.yml"
+  ],
   "scripts": {
     "test": "node test/run.mjs",
     "start": "node src/proxy/proxy.mjs --config config/config.json"
