@@ -67,6 +67,6 @@
   node -e "const s=require('fs').readFileSync(process.argv[1],'utf8');console.log((s.match(/<!-- ctx-incr -->/g)||[]).length)" "<basePath>"
 
 - **N < 20 → 保守增量**：不读 base；用 `ctx_append` 把旧 marker 到新 marker 之间的原话和回复正文追加到末尾；再往末尾追加一行 `<!-- ctx-incr -->`；`ctx_incr` 提交 newMarker。旧段不动（旧段过时就在新段写「以新段为准」或注日期）。
-- **N >= 20 → 激进增量**：读 base（分块），按内容规则清理过时、重复、已写进结论的旧段；删掉 base 里所有 `<!-- ctx-incr -->` 标记行（计数归零）；写回后 `ctx_incr` 提交。
+- **N >= 20 → 激进增量**：读 base（分块），按内容规则清理过时、重复、已写进结论的旧段（激进档额外许可：这类旧段可以整段删掉，不改写原文；许可不是要求，拿不准就留）；删掉 base 里所有 `<!-- ctx-incr -->` 标记行（计数归零）；写回后 `ctx_incr` 提交。
 
 配置：`rulesFile` 填规则文件路径；若 `rulesApplyMode` 设为 `once`（规则写进 base 开头）又不想维护 base 里的规则副本，可把同一个文件加进 `globalSettingsFiles`（如 `["$DSH_HOME/AGENTS.md", "$DSH_HOME/context-replace/rules-local.md"]`），代理每轮把它放在 base 前面、base 里不放规则副本（改规则不用动 base）。`rulesApplyMode` 为 `inject`（默认）时不要加进 globalSettingsFiles，否则规则会有两份；规则不稳定、经常改的也别用 once，留在 inject。
