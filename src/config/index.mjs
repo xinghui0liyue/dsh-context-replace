@@ -3,6 +3,7 @@ import path from 'node:path'
 
 export const DEFAULTS = {
   proxy: { enabled: true, port: 18900, upstream: 'https://api.deepseek.com/anthropic', providerLoadMode: 'llm-deepseek', providerFallback: false },
+  gateway: { enabled: false },
   replace: { enabled: true, passThroughOnError: false },
   autoBackup: true,
   autoBackupKeep: 3,
@@ -28,6 +29,7 @@ export const DEFAULTS = {
 export function mergeConfig(base, over) {
   const out = { ...base, ...(over || {}) }
   out.proxy = { ...base.proxy, ...((over && over.proxy) || {}) }
+  out.gateway = { ...(base.gateway || {}), ...((over && over.gateway) || {}) }
   out.replace = { ...base.replace, ...((over && over.replace) || {}) }
   out.watchdog = { ...(base.watchdog || {}), ...((over && over.watchdog) || {}) }
   out.processExtra = { ...(base.processExtra || {}), ...((over && over.processExtra) || {}) }

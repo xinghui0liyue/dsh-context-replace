@@ -10,6 +10,9 @@
     "providerLoadMode": "llm-deepseek",                 // 端口变化后要同步运行时 baseURL 的 llm provider：llm-deepseek / auto / 具体条目 id 或包名（如 llm-pi-ai）
     "providerFallback": false                           // 上面的链路失败时，是否依次尝试其它 llm-* 链路并在日志写 warn
   },
+  "gateway": {
+    "enabled": false                                    // 是否关联 dsh-request-gateway：false=独立使用（起自带代理）；true=不起自带代理，由网关加载本插件的处理器模块（改它要重启 DSH）
+  },
   "replace": {
     "enabled": true,                                    // 上下文替换开关（热改）：false=代理常驻纯透传，不替换、不提醒、不监控
     "passThroughOnError": false                         // 有 base 但替换失败（找不到 marker、base/meta 损坏）时：false=本轮直接报错；true=静默透传全量上下文（可能上下文爆掉，非排障不建议）

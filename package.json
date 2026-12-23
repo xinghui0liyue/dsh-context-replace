@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-replace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Replaces the oldest part of a session's context with an editable base file, so each request sends only the base plus recent messages; includes tools to process, append, inspect and slim the base.",
   "license": "MIT",
   "keywords": [

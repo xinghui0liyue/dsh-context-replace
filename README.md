@@ -85,6 +85,17 @@ DeepSeek Harness 的上下文整片替换插件。
 - 改完热读，下一轮请求生效；只有 `proxy.enabled` 改了要重启 DSH。
 - **字段说明看 `src\config\README.md`**（唯一说明处）。
 
+### 关联 dsh-request-gateway（可选）
+
+默认 `gateway.enabled: false`：独立使用，自带代理（`src\proxy\proxy.mjs`）起在本机 18900。
+
+装了这个机子上另外那个 `dsh-request-gateway`（通用的本机请求网关）时，建议改成 `gateway.enabled: true` 与它关联：
+
+- 改了要**重启 DSH**。关联后本插件不再起自带代理和 watchdog，也不会再同步 provider 的运行时 baseURL（那件事由网关做）。
+- 请求处理改由网关加载本插件的处理器模块 `src\processor\index.mjs`（网关 `$DSH_HOME\request-gateway\config.json` 的 `hooks.processors` 里配 `module` 指向这个文件，`config.configPath` 可指向本插件的 config.json，不填按默认路径找）。处理逻辑与自带代理那份一致，`ctx_*` 工具、`state/`（tags、token 监控、提醒状态）、`baseDir` 等都还是本插件的。
+- 两者默认都用 18900：关联后只有网关起代理，别让自带代理还占着这个端口。
+- 网关的处理器接口：`create({ id, config, stateDir, gatewayConfig, log })` 返回 `{ onRequest(ctx), onResponse(res) }`；详见 dsh-request-gateway 的 README。
+
 ### 自定义规则
 
 - 处理规则可以整份替换：`rulesFile` 填自己的规则文件路径（非空时 `processRule` 失效，整份按这个文件来）。参考模板在 `docs/RULES-REFERENCE.md`，末尾附了一份「保守常态 + 每 20 次一次激进」的范例（`<!-- ctx-incr -->` 标记计数、数标记命令、两种模式的步骤），想用可以照抄再改。
