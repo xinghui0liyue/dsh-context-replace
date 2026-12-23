@@ -9,7 +9,7 @@ import { tagMessages, injectTag, loadTagState, saveTagState, newestTag, realignT
 import { resolveFiles, sanitizeTitle, baseFilename, metaFilename } from '../src/replace/files.mjs'
 import { readTokens, recordUsage, growthOf, resetTokenBaseline, syncTokenMonitorSwitch } from '../src/reminder/monitor.mjs'
 import { decideNudge, markNudged, takeNotice } from '../src/reminder/notify.mjs'
-import { getRulesText } from '../src/context/rules.mjs'
+import { getRulesText, shouldReturnRules } from '../src/context/rules.mjs'
 import { ctxInit, ctxIncr, ctxCheck, ctxStatus, ctxProcess, ctxToggle } from '../src/context/process.mjs'
 import { ctxAppend } from '../src/context/append.mjs'
 import { loadConfig } from '../src/config/index.mjs'
@@ -349,6 +349,15 @@ passed++; console.log('ok', passed, 'ctx_process: 未知档位报错')
 const rfile = path.join(pdir, 'my-rules.md'); fs.writeFileSync(rfile, '## 我的自定义规则\n内容')
 pinfo = ctxProcess({ config: { ...pcfgO, rulesFile: rfile }, stateDir: pstate, sid: 'session-p', processRule: 'aggressive' })
 ok('ctx_process: rulesFile 优先于档位', pinfo.rules.includes('我的自定义规则') && pinfo.processRule === 'file' && pinfo.ruleSource === 'file')
+pinfo = ctxProcess({ config: { ...pcfgO, rulesApplyMode: 'once' }, stateDir: pstate, sid: 'session-p' })
+ok('ctx_process: once + incr + 未指定档位 → 省略规则全文', pinfo.rules === '' && pinfo.rulesOmitted === true && pinfo.processRule === 'neutral')
+pinfo = ctxProcess({ config: { ...pcfgO, rulesApplyMode: 'once' }, stateDir: pstate, sid: 'session-p', processRule: 'aggressive' })
+ok('ctx_process: once + incr + 显式指定档位 → 返回该档位规则', pinfo.rules.includes('内容规则（激进）') && pinfo.rulesOmitted === false)
+pinfo = ctxProcess({ config: { ...pcfgO, rulesApplyMode: 'once', rulesFile: rfile }, stateDir: pstate, sid: 'session-p' })
+ok('ctx_process: once + 自定义规则 + incr → 省略规则全文', pinfo.rules === '' && pinfo.rulesOmitted === true && pinfo.processRule === 'file' && pinfo.ruleSource === 'file')
+pinfo = ctxProcess({ config: { ...pcfgO, rulesApplyMode: 'inject', rulesFile: rfile }, stateDir: pstate, sid: 'session-p' })
+ok('ctx_process: inject + 自定义规则 + incr → 返回规则全文', pinfo.rules.includes('我的自定义规则') && pinfo.rulesOmitted === false)
+ok('rules: shouldReturnRules first 总是返回', shouldReturnRules({ mode: 'first', ruleSource: 'file', requestedRule: '', rulesApplyMode: 'once' }) === true)
 const pclosed = path.join(pwd, 'dsh-context-replace_memory'); fs.renameSync(path.join(pclosed, 'P测试_session-p.md'), path.join(pclosed, 'P测试_session-p_disable.md')); fs.renameSync(path.join(pclosed, 'P测试_session-p.meta.json'), path.join(pclosed, 'P测试_session-p_disable.meta.json'))
 pinfo = ctxProcess({ config: pcfgO, stateDir: pstate, sid: 'session-p' })
 ok('ctx_process: _disable 命名可识别为 closed 且提示不重建', pinfo.ok === false && pinfo.mode === 'closed' && pinfo.hint.includes('不要重建') && String(pinfo.disabledPath || '').endsWith('P测试_session-p_disable.md'))

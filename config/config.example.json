@@ -22,8 +22,13 @@
   "tokenMonitor": true,                                 // 增量 token 监控；false=不提醒（重开后从重开后第一次请求的 usage 重新起算）
   "nudge": true,                                        // 增量提醒开关
   "rulesFile": "",                                      // 自定义规则文件路径；非空时 processRule 无效，整份按该文件；模板见 docs/RULES-REFERENCE.md
-  "rulesApplyMode": "inject",                           // 规则生效方式：inject=每次提醒和 ctx_process 都带规则；once=规则只随初次全量写进 base（从 inject 改 once 要先把规则补进已有 base）；custom=自行决定
+  "rulesApplyMode": "inject",                           // 规则生效方式：inject=每次提醒和 ctx_process 都带规则；once=规则只随初次全量写进 base（从 inject 改 once 要先把规则补进已有 base）；增量时 ctx_process 不返回规则全文
   "processRule": "neutral",                             // 默认处理档位：aggressive 激进 / neutral 中立 / conservative 保守
+  "processExtra": {                                     // ctx_process 时顺带执行的自定义命令（stdout 接在返回末尾 extra:）；command 为空不跑；args 占位符：{basePath} {baseDir} {metaPath} {mode} {oldMarker} {newMarker} {sid} {stateDir}
+    "command": "",
+    "args": [],
+    "timeoutMs": 3000
+  },
   "globalSettingsFiles": ["$DSH_HOME/AGENTS.md"],       // 全局设置文件（数组，按顺序读全文，包成 system-reminder 放在 base 前面）
   "nudgeGrowthThreshold": 50000,                        // 增量提醒阈值（token，按数字配）
   "nudgeCooldownMin": 30,                               // 处理后的冷却时间（分钟，按 base 修改时间算）

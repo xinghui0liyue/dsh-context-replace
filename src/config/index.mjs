@@ -19,6 +19,7 @@ export const DEFAULTS = {
   nudgeCooldownMin: 30,
   nudgeText: '',
   nudgeTextNoBase: '',
+  processExtra: { command: '', args: [], timeoutMs: 3000 },
   sessionsRoot: '',
   stateDir: '',
   watchdog: { enabled: true, intervalMs: 3000, failThreshold: 2 },
@@ -29,6 +30,7 @@ export function mergeConfig(base, over) {
   out.proxy = { ...base.proxy, ...((over && over.proxy) || {}) }
   out.replace = { ...base.replace, ...((over && over.replace) || {}) }
   out.watchdog = { ...(base.watchdog || {}), ...((over && over.watchdog) || {}) }
+  out.processExtra = { ...(base.processExtra || {}), ...((over && over.processExtra) || {}) }
   if (over && typeof over.enabled === 'boolean' && !(over.replace && typeof over.replace.enabled === 'boolean')) {
     out.replace.enabled = over.enabled
   }

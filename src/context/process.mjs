@@ -4,7 +4,7 @@ import { resolveFiles, readMeta, writeTextAtomic, metaFilename, backupGuidance, 
 import { resetTokenBaseline } from '../reminder/monitor.mjs'
 import { resetNudge } from '../reminder/notify.mjs'
 import { newestTag } from '../replace/tags.mjs'
-import { getRulesText, getRulesWithRule } from './rules.mjs'
+import { getRulesText, getRulesWithRule, shouldReturnRules } from './rules.mjs'
 
 function charLen(s) { return [...String(s || '')].length }
 
@@ -160,7 +160,7 @@ export function ctxCheck({ config, stateDir, sid }) {
 // 主动增量/全量处理前调：一次返回 mode、旧 marker、新 marker、规则和路径状态。
 // processRule 可选：aggressive / neutral / conservative，传了就按该档位返回规则；不传用配置的 rulesFile / processRule。
 export function ctxProcess({ config, stateDir, sid, processRule }) {
-  const { rules, processRule: usedRule, ruleSource } = getRulesWithRule(config, processRule)
+  const { rules, processRule: usedRule, requestedRule, ruleSource } = getRulesWithRule(config, processRule)
   const files = resolveFiles({ config, stateDir, sid })
   const backupHint = files.dir ? backupGuidance(files.dir) : ''
   if (files.closed) {
@@ -176,8 +176,9 @@ export function ctxProcess({ config, stateDir, sid, processRule }) {
   const bad = []
   if (mode === 'incr' && !oldMarker) bad.push('meta 里没有旧 marker')
   if (!newMarker) bad.push('这个会话还没有 marker 标签（代理还没给它分配过，或替换没开）：等下一轮请求后再调')
+  const returnRules = shouldReturnRules({ mode, ruleSource, requestedRule, rulesApplyMode: config && config.rulesApplyMode })
   return {
-    ok: bad.length === 0, mode, sid, oldMarker, newMarker, rules,
+    ok: bad.length === 0, mode, sid, oldMarker, newMarker, rules: returnRules ? rules : '', rulesOmitted: !returnRules,
     processRule: usedRule, ruleSource,
     basePath: files.basePath, metaPath: files.metaPath,
     baseBytes: meta ? (Number(meta.baseBytes) || 0) : 0,

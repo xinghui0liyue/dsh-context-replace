@@ -40,9 +40,9 @@
 - `rulesFile`（默认空）：为空用内置规则；非空用自定义规则文件，**此时 `processRule` 无效**，整份按这个文件来。规则文件每轮读、热改生效；内容就是处理规则（怎么做 + 总则 + 格式 + 内容规则），模板见 `docs/RULES-REFERENCE.md`（按中立档写），复制改名后把路径填进 `rulesFile`。
 - `rulesApplyMode`（默认 `inject`）：处理规则生效方式。
   - `inject`：每次增量提醒、`ctx_process` 都带完整规则。
-  - `once`：规则只随初次全量写进 base 开头，后续提醒不再注入。
+  - `once`：规则只随初次全量写进 base 开头，后续提醒不再注入。`ctx_process` 在增量时也不返回规则全文：自定义规则（`rulesFile`）一律不返回；档位规则只在显式传了 `processRule` 时返回该档位规则，没传时不返回（规则已在上下文或 base 里）。初次全量（first）仍总是返回。
   - **注意（重点）：从 `inject` 改成 `once` 时，已经产生的 base 需要主动把规则内容补进去；不补的话后续提醒不再带规则，base 里也没有规则。没有修改规则打算的会话建议保持 `inject`。**
-  - `custom`：自行决定加载方式，提醒不自动带规则。
+- `processExtra`（默认 `{ command: "", args: [], timeoutMs: 3000 }`）：让 `ctx_process` 每次执行时顺带跑一条自定义命令（例如统计 base 里的增量标记数，省掉单独一步）。`command` 为空不跑；`args` 支持占位符 `{basePath}` `{baseDir}` `{metaPath}` `{mode}` `{oldMarker}` `{newMarker}` `{sid}` `{stateDir}`；stdout（截断 4000 字）接在 `ctx_process` 返回末尾 `extra:` 一段；失败或超时只附一行说明，不影响 `ctx_process` 本身。`command` 写 `node` 时用 DSH 运行时那个 node。
 
 ## 全局设置
 

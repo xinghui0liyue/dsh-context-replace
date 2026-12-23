@@ -101,3 +101,15 @@ export function getRulesWithRule(config, overrideRule) {
     : getRulesText({ ...(config || {}), rulesFile: '', processRule: used })
   return { rules, processRule: used, requestedRule: override, ruleSource: ruleFile ? 'file' : 'tier' }
 }
+
+// ctx_process 是否返回规则全文（2026-12-23 主人定）：
+// - 初次全量（first）或其它 mode：任何情况都返回。
+// - 增量（incr）：rulesApplyMode=once 时——自定义规则（rulesFile）不返回；
+//   档位规则仅在显式指定档位（processRule 有值）时返回，否则不返回（规则已在上下文或 base 里）；
+//   rulesApplyMode=inject（默认）照常返回。
+export function shouldReturnRules({ mode, ruleSource, requestedRule, rulesApplyMode }) {
+  if (mode !== 'incr') return true
+  if (rulesApplyMode !== 'once') return true
+  if (ruleSource === 'file') return false
+  return !!requestedRule
+}
