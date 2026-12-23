@@ -1,0 +1,23 @@
+{
+  // 配置文件：$DSH_HOME/request-gateway/config.json（UTF-8；支持 // 与 /* */ 注释，BOM 可忽略）
+  // 只写要改的字段即可，缺的字段用内置默认值。改完热读（下一轮请求生效），只有 gateway.enabled 改了要重启 DSH。
+
+  "gateway": {
+    "enabled": true,                                    // 网关开关：false=插件不拉起网关，改它要重启 DSH
+    "port": 18900,                                      // 网关监听端口（本机回环）；被占用会往后找空闲端口，并把 provider 的运行时 baseURL 跟过去
+    "syncProviders": true,                              // 启动时扫 DSH 里所有 llm-* provider 的 baseURL 并指到本网关（外部地址登记为 /r/<id> 路由，各回各的上游）
+    "upstream": "https://api.deepseek.com/anthropic",   // 旧式入口 /anthropic/... 的上游（兼容把 baseURL 写成 http://127.0.0.1:18900/anthropic 的配置）
+    "routes": {}                                        // 手写路由（可选）：{ "my-route": "https://example.com/api" }，请求 /r/my-route/... 转发到该上游；与同步登记的路由同名时以这里为准
+  },
+  "stateDir": "",                                       // 网关自己的 state 目录；空=配置文件同目录的 state/（routes.json、proxy.json、proxy.log 都在这里）
+  "watchdog": {
+    "enabled": true,                                    // 代理守护进程（watchdog）开关
+    "intervalMs": 3000,                                 // 健康检查间隔（毫秒）
+    "failThreshold": 2                                  // 连续失败多少次才重新拉起代理
+  },
+  "hooks": {
+    // 处理器型钩子（有状态，node 模块）。默认空：网关自身不带业务处理器，由别的插件提供。
+    // 例：{ "id": "context-replace", "module": "E:/path/to/handler/index.mjs", "enabled": true, "config": {} }
+    "processors": []
+  }
+}

@@ -96,6 +96,10 @@ DeepSeek Harness 的上下文整片替换插件。
 - 两者默认都用 18900：关联后只有网关起代理，别让自带代理还占着这个端口。
 - 网关的处理器接口：`create({ id, config, stateDir, gatewayConfig, log })` 返回 `{ onRequest(ctx), onResponse(res) }`；详见 dsh-request-gateway 的 README。
 
+### gateway/ 目录（存档，不再维护）
+
+仓库里的 `gateway/` 是 dsh-request-gateway 在 2026-12-23（commit 4a99de1，0.2.0）的一份副本，只作存档与参考，**此后不再更新维护**——它的后续改动只进 dsh-request-gateway 自己的仓库。除非遇到阻断性 bug，才在处理 gateway 时把相关修复迁移（部分内容）到这里。详见 `gateway/ARCHIVE.md`。实际使用以上游仓库/市场条目为准（该目录不在 npm 包的 files 白名单里）。
+
 ### 自定义规则
 
 - 处理规则可以整份替换：`rulesFile` 填自己的规则文件路径（非空时 `processRule` 失效，整份按这个文件来）。参考模板在 `docs/RULES-REFERENCE.md`，末尾附了一份「保守常态 + 每 20 次一次激进」的范例（`<!-- ctx-incr -->` 标记计数、数标记命令、两种模式的步骤），想用可以照抄再改。

@@ -1,0 +1,5 @@
+node_modules/
+state/
+config/config.json
+*.log
+.idea/

@@ -1,0 +1,3 @@
+- insert:
+    - id: request-gateway
+      name: dsh-request-gateway
